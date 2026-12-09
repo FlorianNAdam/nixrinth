@@ -32,6 +32,34 @@ pub(crate) struct Instance {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) resourcepacks: BTreeMap<String, ModChoice>,
     pub(crate) files: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) options: BTreeMap<String, OptionValue>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum OptionValue {
+    Bool(bool),
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    List(Vec<String>),
+}
+
+impl OptionValue {
+    pub(crate) fn as_text(&self) -> String {
+        match self {
+            Self::Bool(value) => value.to_string(),
+            Self::Integer(value) => value.to_string(),
+            Self::Float(value) => {
+                serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
+            }
+            Self::Text(value) => value.clone(),
+            Self::List(values) => {
+                serde_json::to_string(values).expect("option lists are JSON-serializable")
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -96,6 +124,14 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
             return Err(format!("missing override file: {}", path.display()).into());
         }
     }
+    for (name, value) in &instance.options {
+        if name.is_empty()
+            || name.contains([':', '\n', '\r'])
+            || value.as_text().contains(['\n', '\r'])
+        {
+            return Err(format!("invalid options.txt entry: {name:?}").into());
+        }
+    }
     if let Some(icon) = &instance.icon {
         let metadata = fs::metadata(icon)?;
         if !metadata.is_file() || metadata.len() < 8 || metadata.len() >= 4 * 1024 * 1024 {
@@ -114,10 +150,35 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct DigestInstance<'a> {
+    name: &'a str,
+    icon: &'a Option<PathBuf>,
+    game_version: &'a str,
+    loader: &'a str,
+    loader_version: &'a Option<String>,
+    mods: &'a BTreeMap<String, ModChoice>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    shaderpacks: &'a BTreeMap<String, ModChoice>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    resourcepacks: &'a BTreeMap<String, ModChoice>,
+    files: &'a BTreeMap<String, PathBuf>,
+}
+
 pub(crate) fn instance_digest(instance: &Instance) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(b"nixrinth-pack-v2");
-    hash.update(serde_json::to_vec(instance)?);
+    hash.update(serde_json::to_vec(&DigestInstance {
+        name: &instance.name,
+        icon: &instance.icon,
+        game_version: &instance.game_version,
+        loader: &instance.loader,
+        loader_version: &instance.loader_version,
+        mods: &instance.mods,
+        shaderpacks: &instance.shaderpacks,
+        resourcepacks: &instance.resourcepacks,
+        files: &instance.files,
+    })?);
     for (name, source) in &instance.files {
         hash.update(name.as_bytes());
         let mut file_hash = Sha256::new();

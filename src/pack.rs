@@ -171,6 +171,7 @@ mod tests {
                 },
             )]),
             files: BTreeMap::from([("config/iris.properties".into(), config_file)]),
+            options: BTreeMap::new(),
         };
         crate::config::validate(&instance)?;
         let initial_digest = crate::config::instance_digest(&instance)?;

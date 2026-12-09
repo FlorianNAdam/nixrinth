@@ -1,5 +1,6 @@
 mod config;
 mod modrinth;
+mod options;
 mod pack;
 mod reconcile;
 mod settings;

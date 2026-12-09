@@ -177,51 +177,58 @@ fn reconcile_instance(
     curl: &str,
 ) -> Result<()> {
     let digest = instance_digest(instance)?;
-    if existing.is_some_and(|(_, marker)| marker.digest == digest) {
+    let path = if existing.is_some_and(|(_, marker)| marker.digest == digest) {
+        existing.and_then(|(entry, _)| entry.path.clone())
+    } else {
+        fs::create_dir_all(cache)?;
+        let key_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let file = cache.join(format!("{key_hash}-{digest}.mrpack"));
+        if !file.is_file() {
+            println!("Resolving mods for {key}");
+            generate(instance, &resolve(instance, curl)?, &file, &digest)?;
+        }
+        let response = if let Some((entry, _)) = existing {
+            println!("Updating instance {key}");
+            cli_call(
+                cli,
+                &[
+                    "instances",
+                    "update",
+                    &entry.id,
+                    "--pack",
+                    &file.to_string_lossy(),
+                ],
+            )?
+        } else {
+            println!("Creating instance {key}");
+            cli_call(
+                cli,
+                &[
+                    "instances",
+                    "create",
+                    "--pack",
+                    &file.to_string_lossy(),
+                    "--name",
+                    &instance.name,
+                ],
+            )?
+        };
+        response["instanceId"]
+            .as_str()
+            .ok_or("CLI did not return an instanceId")?;
+        let path = response["path"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
+            .ok_or("CLI did not return an instance path")?;
+        write_marker(&path, key, &digest)?;
+        Some(path)
+    };
+    if instance.options.is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(cache)?;
-    let key_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
-    let file = cache.join(format!("{key_hash}-{digest}.mrpack"));
-    if !file.is_file() {
-        println!("Resolving mods for {key}");
-        generate(instance, &resolve(instance, curl)?, &file, &digest)?;
-    }
-    let response = if let Some((entry, _)) = existing {
-        println!("Updating instance {key}");
-        cli_call(
-            cli,
-            &[
-                "instances",
-                "update",
-                &entry.id,
-                "--pack",
-                &file.to_string_lossy(),
-            ],
-        )?
-    } else {
-        println!("Creating instance {key}");
-        cli_call(
-            cli,
-            &[
-                "instances",
-                "create",
-                "--pack",
-                &file.to_string_lossy(),
-                "--name",
-                &instance.name,
-            ],
-        )?
-    };
-    response["instanceId"]
-        .as_str()
-        .ok_or("CLI did not return an instanceId")?;
-    let path = response["path"]
-        .as_str()
-        .map(PathBuf::from)
-        .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
-        .ok_or("CLI did not return an instance path")?;
-    write_marker(&path, key, &digest)
+    let path = path.ok_or("CLI did not return an instance path")?;
+    crate::options::patch(&path, &instance.options)
 }
 
 fn read_listing(cli: &str) -> Result<Vec<Listing>> {
@@ -333,7 +340,7 @@ fn summarize(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Instance, ModChoice};
+    use crate::config::{Instance, ModChoice, OptionValue};
     use std::{
         os::unix::fs::symlink,
         time::{SystemTime, UNIX_EPOCH},
@@ -370,6 +377,7 @@ mod tests {
             shaderpacks: BTreeMap::new(),
             resourcepacks: BTreeMap::new(),
             files: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -427,6 +435,37 @@ mod tests {
         fs::write(dir.join("fail"), "Second")?;
         assert!(run(&config, &dir, cli, curl).is_err());
         assert_eq!(marker(&dir)?.key, "first");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn patches_options_without_reinstalling_or_overwriting_other_keys() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let mut config = config("Fabric Nix", false);
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .options
+            .insert("renderDistance".into(), OptionValue::Integer(12));
+        run(&config, &dir, cli, curl)?;
+        let file = dir.join("instances/id-1/options.txt");
+        assert_eq!(fs::read_to_string(&file)?, "renderDistance:12\n");
+        fs::write(&file, "renderDistance:4\nfov:80\n")?;
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .options
+            .insert("renderDistance".into(), OptionValue::Integer(16));
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(fs::read_to_string(&file)?, "renderDistance:16\nfov:80\n");
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
         fs::remove_dir_all(dir)?;
         Ok(())
     }
