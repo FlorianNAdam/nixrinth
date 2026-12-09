@@ -38,7 +38,7 @@ let
         };
         icon = lib.mkOption {
           type = lib.types.nullOr (lib.types.either fileType lib.types.str);
-          default = "${pkgs.nixos-icons}/share/icons/hicolor/512x512/apps/nix-snowflake.png";
+          default = "${pkgs.nixos-icons}/share/icons/hicolor/1024x1024/apps/nix-snowflake.png";
           description = "PNG icon file or store path for the launcher instance and generated local modpack.";
         };
         gameVersion = lib.mkOption {
