@@ -1,0 +1,172 @@
+use crate::{
+    config::{safe_path, Instance},
+    modrinth::Version,
+    Result,
+};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+pub(crate) fn temporary_path(path: &Path) -> Result<PathBuf> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    Ok(path.with_file_name(format!(".nixrinth-{}-{nonce}.tmp", std::process::id())))
+}
+
+pub(crate) fn generate(
+    instance: &Instance,
+    versions: &BTreeMap<String, Version>,
+    dest: &Path,
+    digest: &str,
+) -> Result<()> {
+    let mut files = Vec::new();
+    let mut names = HashSet::new();
+    for version in versions.values() {
+        let file = version
+            .files
+            .iter()
+            .find(|file| file.primary)
+            .or_else(|| version.files.first())
+            .ok_or("Modrinth version has no file")?;
+        if !file.filename.ends_with(".jar")
+            || file.filename.contains('/')
+            || file.filename.contains('\\')
+            || file.filename == "."
+            || file.filename == ".."
+            || !file.url.starts_with("https://")
+            || !names.insert(file.filename.clone())
+        {
+            return Err(
+                format!("invalid or duplicate Modrinth mod file: {}", file.filename).into(),
+            );
+        }
+        let sha512 = file
+            .hashes
+            .get("sha512")
+            .ok_or("Modrinth file has no sha512")?;
+        let sha1 = file.hashes.get("sha1").ok_or("Modrinth file has no sha1")?;
+        files.push(json!({
+            "path": format!("mods/{}", file.filename),
+            "hashes": {"sha512": sha512, "sha1": sha1},
+            "downloads": [&file.url], "fileSize": file.size,
+            "env": {"client": "required", "server": "unsupported"}
+        }));
+    }
+    files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    for name in instance.files.keys() {
+        safe_path(name)?;
+        if name.starts_with("mods/") && names.contains(&name[5..]) {
+            return Err(format!("override conflicts with Modrinth mod: {name}").into());
+        }
+    }
+    let mut dependencies = serde_json::Map::new();
+    dependencies.insert("minecraft".into(), json!(instance.game_version));
+    if let Some(version) = &instance.loader_version {
+        let loader = match instance.loader.as_str() {
+            "fabric" => "fabric-loader",
+            "quilt" => "quilt-loader",
+            "forge" => "forge",
+            "neoforge" => "neoforge",
+            _ => unreachable!(),
+        };
+        dependencies.insert(loader.into(), json!(version));
+    }
+    let index = json!({
+        "game": "minecraft", "formatVersion": 1,
+        "name": instance.name, "versionId": format!("nixrinth-{}", &digest[..16]),
+        "files": files, "dependencies": dependencies
+    });
+    let tmp = temporary_path(dest)?;
+    let result = (|| -> Result<()> {
+        let out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let mut archive = ZipWriter::new(out);
+        archive.start_file("modrinth.index.json", SimpleFileOptions::default())?;
+        archive.write_all(&serde_json::to_vec_pretty(&index)?)?;
+        for (name, source) in &instance.files {
+            archive.start_file(format!("overrides/{name}"), SimpleFileOptions::default())?;
+            io::copy(&mut fs::File::open(source)?, &mut archive)?;
+        }
+        archive.finish()?;
+        fs::rename(&tmp, dest)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ModChoice, modrinth::VersionFile};
+    use serde_json::Value;
+    use std::io::Read;
+
+    #[test]
+    fn generates_pack_with_mods_and_overrides() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "nixrinth-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir(&dir)?;
+        let config_file = dir.join("iris.properties");
+        fs::write(&config_file, "shaderPack=none")?;
+        let instance = Instance {
+            name: "Fabric Nix".into(),
+            game_version: "26.3".into(),
+            loader: "fabric".into(),
+            loader_version: Some("0.20.1".into()),
+            mods: BTreeMap::from([(
+                "sodium".into(),
+                ModChoice {
+                    project: "sodium".into(),
+                    version: None,
+                    version_id: None,
+                },
+            )]),
+            files: BTreeMap::from([("config/iris.properties".into(), config_file)]),
+        };
+        let version = Version {
+            project_id: "AANobbMI".into(),
+            dependencies: vec![],
+            files: vec![VersionFile {
+                filename: "sodium.jar".into(),
+                url: "https://example.test/sodium.jar".into(),
+                hashes: BTreeMap::from([
+                    ("sha512".into(), "a".repeat(128)),
+                    ("sha1".into(), "b".repeat(40)),
+                ]),
+                size: 12,
+                primary: true,
+            }],
+        };
+        let output = dir.join("pack.mrpack");
+        generate(
+            &instance,
+            &BTreeMap::from([("AANobbMI".into(), version)]),
+            &output,
+            &"0".repeat(64),
+        )?;
+        let mut zip = zip::ZipArchive::new(fs::File::open(&output)?)?;
+        let index: Value = serde_json::from_reader(zip.by_name("modrinth.index.json")?)?;
+        assert_eq!(index["dependencies"]["fabric-loader"], "0.20.1");
+        assert_eq!(index["files"][0]["path"], "mods/sodium.jar");
+        let mut contents = String::new();
+        zip.by_name("overrides/config/iris.properties")?
+            .read_to_string(&mut contents)?;
+        assert_eq!(contents, "shaderPack=none");
+        assert!(safe_path("config/../saves/world").is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

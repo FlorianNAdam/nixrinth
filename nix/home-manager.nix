@@ -6,6 +6,28 @@
 }:
 let
   cfg = config.programs.nixrinth;
+  fileType = lib.types.either lib.types.path lib.types.package;
+  modType = lib.types.submodule (
+    { name, ... }: {
+      options = {
+        project = lib.mkOption {
+          type = lib.types.str;
+          default = name;
+          description = "Modrinth project slug or ID; defaults to the attribute name.";
+        };
+        versionId = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional pinned Modrinth version ID for ambiguous version numbers.";
+        };
+        version = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional Modrinth version number, matched among compatible releases.";
+        };
+      };
+    }
+  );
   instanceType = lib.types.submodule (
     { name, ... }: {
       options = {
@@ -14,15 +36,35 @@ let
           default = name;
           description = "Launcher display name; used when creating the instance.";
         };
-        pack = lib.mkOption {
-          type = lib.types.nullOr lib.types.path;
-          default = null;
-          description = "Existing exported .mrpack file.";
+        gameVersion = lib.mkOption {
+          type = lib.types.str;
+          description = "Minecraft version for this instance.";
         };
-        packwiz = lib.mkOption {
-          type = lib.types.nullOr lib.types.path;
+        loader = lib.mkOption {
+          type = lib.types.enum [
+            "vanilla"
+            "fabric"
+            "forge"
+            "quilt"
+            "neoforge"
+          ];
+          default = "vanilla";
+          description = "Mod loader.";
+        };
+        loaderVersion = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
           default = null;
-          description = "Packwiz project directory containing pack.toml.";
+          description = "Pinned mod-loader version, when applicable.";
+        };
+        mods = lib.mkOption {
+          type = lib.types.attrsOf modType;
+          default = { };
+          description = "Top-level Modrinth projects; required dependencies are resolved automatically.";
+        };
+        files = lib.mkOption {
+          type = lib.types.attrsOf fileType;
+          default = { };
+          description = "Local mods and baseline config, shaderpack and resourcepack files, relative to the instance root.";
         };
       };
     }
@@ -31,33 +73,34 @@ let
     builtins.toJSON {
       inherit (cfg) settings;
       instances = lib.mapAttrs (_: instance: {
-        inherit (instance) name;
-        pack = if instance.pack == null then null else toString instance.pack;
-        packwiz = if instance.packwiz == null then null else toString instance.packwiz;
+        inherit (instance) name loader;
+        game_version = instance.gameVersion;
+        loader_version = instance.loaderVersion;
+        mods = lib.mapAttrs (_: mod: {
+          inherit (mod) project;
+          inherit (mod) version;
+          version_id = mod.versionId;
+        }) instance.mods;
+        files = lib.mapAttrs (_: source: toString source) instance.files;
       }) cfg.instances;
     }
   );
 in
 {
   options.programs.nixrinth = {
-    enable = lib.mkEnableOption "declarative Modrinth instance baselines";
+    enable = lib.mkEnableOption "Nix-managed Modrinth instances and settings";
     package = lib.mkOption {
       type = lib.types.package;
       description = "Package providing the nixrinth reconciler.";
     };
     cliPackage = lib.mkOption {
       type = lib.types.package;
-      description = "Package providing the modrinth-cli executable (from modrinth-test).";
-    };
-    packwizPackage = lib.mkOption {
-      type = lib.types.package;
-      default = pkgs.packwiz;
-      description = "Package providing packwiz for exporting project directories.";
+      description = "Package providing modrinth-cli (from modrinth-test).";
     };
     instances = lib.mkOption {
       type = lib.types.attrsOf instanceType;
       default = { };
-      description = "Managed instance baselines; removing a declaration does not delete the launcher instance.";
+      description = "Managed instances; removing a declaration does not delete the launcher instance.";
     };
     settings = lib.mkOption {
       type = lib.types.attrsOf ((pkgs.formats.json { }).type);
@@ -67,18 +110,26 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.mapAttrsToList (key: instance: {
-      assertion = (instance.pack == null) != (instance.packwiz == null);
-      message = "programs.nixrinth.instances.${key}: set exactly one of pack or packwiz";
-    }) cfg.instances;
+    assertions = lib.concatLists (
+      lib.mapAttrsToList (
+        key: instance:
+        [
+          {
+            assertion = (instance.loader == "vanilla") == (instance.loaderVersion == null);
+            message = "programs.nixrinth.instances.${key}: a non-vanilla loader requires loaderVersion; vanilla must omit it";
+          }
+        ]
+        ++ lib.mapAttrsToList (modName: mod: {
+          assertion = mod.version == null || mod.versionId == null;
+          message = "programs.nixrinth.instances.${key}.mods.${modName}: set version or versionId, not both";
+        }) instance.mods
+      ) cfg.instances
+    );
 
-    home.packages = [
-      cfg.package
-      cfg.packwizPackage
-    ];
+    home.packages = [ cfg.package ];
 
     systemd.user.services.nixrinth = {
-      Unit.Description = "Reconcile Modrinth instance baselines";
+      Unit.Description = "Reconcile Modrinth instances and settings";
       Service = {
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs [
@@ -87,13 +138,13 @@ in
           (toString manifest)
           "--cli"
           (lib.getExe' cfg.cliPackage "modrinth-cli")
-          "--packwiz"
-          (lib.getExe' cfg.packwizPackage "packwiz")
+          "--curl"
+          (lib.getExe' pkgs.curl "curl")
         ];
       };
     };
     systemd.user.timers.nixrinth = {
-      Unit.Description = "Retry Modrinth baseline reconciliation";
+      Unit.Description = "Retry Modrinth reconciliation";
       Timer = {
         OnStartupSec = "2min";
         OnUnitActiveSec = "5min";
