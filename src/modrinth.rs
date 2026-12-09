@@ -34,6 +34,44 @@ pub(crate) struct Dependency {
     dependency_type: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProjectKind {
+    Mod,
+    Shaderpack,
+    Resourcepack,
+}
+
+impl ProjectKind {
+    pub(crate) fn directory(self) -> &'static str {
+        match self {
+            Self::Mod => "mods",
+            Self::Shaderpack => "shaderpacks",
+            Self::Resourcepack => "resourcepacks",
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Mod => ".jar",
+            Self::Shaderpack | Self::Resourcepack => ".zip",
+        }
+    }
+
+    fn loader(self, instance: &Instance) -> &str {
+        match self {
+            Self::Mod if instance.loader == "vanilla" => "minecraft",
+            Self::Mod => &instance.loader,
+            Self::Shaderpack => "iris",
+            Self::Resourcepack => "minecraft",
+        }
+    }
+}
+
+pub(crate) struct ResolvedProject {
+    pub(crate) version: Version,
+    pub(crate) kind: ProjectKind,
+}
+
 fn api(curl: &str, url: &str, filters: Option<(&str, &str)>) -> Result<Value> {
     let mut command = Command::new(curl);
     command.args([
@@ -73,8 +111,9 @@ fn find_version(
     curl: &str,
     project: &str,
     requested: Option<&str>,
+    kind: ProjectKind,
 ) -> Result<String> {
-    compatible_version(instance, curl, project, requested)?
+    compatible_version(instance, curl, project, requested, kind)?
         .ok_or_else(|| format!("no compatible version of {project} matching {requested:?}").into())
 }
 
@@ -83,16 +122,12 @@ fn compatible_version(
     curl: &str,
     project: &str,
     requested: Option<&str>,
+    kind: ProjectKind,
 ) -> Result<Option<String>> {
-    let loader = if instance.loader == "vanilla" {
-        "minecraft"
-    } else {
-        &instance.loader
-    };
     let candidates = api(
         curl,
         &format!("https://api.modrinth.com/v2/project/{project}/version"),
-        Some((loader, &instance.game_version)),
+        Some((kind.loader(instance), &instance.game_version)),
     )?;
     let id = candidates
         .as_array()
@@ -108,7 +143,7 @@ fn compatible_version(
 }
 
 fn dependency_version(instance: &Instance, curl: &str, project: &str) -> Result<Option<String>> {
-    if let Some(id) = compatible_version(instance, curl, project, None)? {
+    if let Some(id) = compatible_version(instance, curl, project, None, ProjectKind::Mod)? {
         return Ok(Some(id));
     }
 
@@ -137,18 +172,33 @@ fn dependency_version(instance: &Instance, curl: &str, project: &str) -> Result<
     .into())
 }
 
-pub(crate) fn resolve(instance: &Instance, curl: &str) -> Result<BTreeMap<String, Version>> {
-    let mut versions = BTreeMap::new();
-    let mut pending: VecDeque<String> = instance
-        .mods
-        .values()
-        .map(|choice| match &choice.version_id {
-            Some(id) => Ok(id.clone()),
-            None => find_version(instance, curl, &choice.project, choice.version.as_deref()),
-        })
-        .collect::<Result<_>>()?;
+pub(crate) fn resolve(
+    instance: &Instance,
+    curl: &str,
+) -> Result<BTreeMap<String, ResolvedProject>> {
+    let mut versions: BTreeMap<String, ResolvedProject> = BTreeMap::new();
+    let mut pending: VecDeque<(String, ProjectKind)> = VecDeque::new();
+    for (kind, projects) in [
+        (ProjectKind::Mod, &instance.mods),
+        (ProjectKind::Shaderpack, &instance.shaderpacks),
+        (ProjectKind::Resourcepack, &instance.resourcepacks),
+    ] {
+        for choice in projects.values() {
+            let id = match &choice.version_id {
+                Some(id) => id.clone(),
+                None => find_version(
+                    instance,
+                    curl,
+                    &choice.project,
+                    choice.version.as_deref(),
+                    kind,
+                )?,
+            };
+            pending.push_back((id, kind));
+        }
+    }
     let mut visited = HashSet::new();
-    while let Some(version_id) = pending.pop_front() {
+    while let Some((version_id, kind)) = pending.pop_front() {
         if !visited.insert(version_id.clone()) {
             continue;
         }
@@ -160,10 +210,23 @@ pub(crate) fn resolve(instance: &Instance, curl: &str) -> Result<BTreeMap<String
         if !valid_id(&version.project_id) {
             return Err(format!("invalid project ID from Modrinth for {version_id}").into());
         }
-        if versions.contains_key(&version.project_id) {
+        if let Some(existing) = versions.get(&version.project_id) {
+            if existing.kind != kind {
+                return Err(format!(
+                    "project {} is declared in multiple categories",
+                    version.project_id
+                )
+                .into());
+            }
             continue;
         }
-        versions.insert(version.project_id.clone(), version.clone());
+        versions.insert(
+            version.project_id.clone(),
+            ResolvedProject {
+                version: version.clone(),
+                kind,
+            },
+        );
         for dependency in &version.dependencies {
             if dependency.dependency_type != "required" {
                 continue;
@@ -172,14 +235,14 @@ pub(crate) fn resolve(instance: &Instance, curl: &str) -> Result<BTreeMap<String
                 if !valid_id(id) {
                     return Err("invalid dependency version ID".into());
                 }
-                pending.push_back(id.clone());
+                pending.push_back((id.clone(), ProjectKind::Mod));
             } else if let Some(project) = &dependency.project_id {
                 if !valid_id(project) {
                     return Err("invalid dependency project ID".into());
                 }
                 if !versions.contains_key(project) {
                     if let Some(id) = dependency_version(instance, curl, project)? {
-                        pending.push_back(id);
+                        pending.push_back((id, ProjectKind::Mod));
                     }
                 }
             }
@@ -225,12 +288,30 @@ mod tests {
                     version_id: None,
                 },
             )]),
+            shaderpacks: BTreeMap::from([(
+                "shader".into(),
+                ModChoice {
+                    project: "shader".into(),
+                    version: Some("1.0".into()),
+                    version_id: None,
+                },
+            )]),
+            resourcepacks: BTreeMap::from([(
+                "resource".into(),
+                ModChoice {
+                    project: "resource".into(),
+                    version: Some("1.0".into()),
+                    version_id: None,
+                },
+            )]),
             files: BTreeMap::new(),
         };
         let versions = resolve(&instance, curl.to_str().ok_or("non-UTF8 path")?)?;
-        assert_eq!(versions.len(), 2);
+        assert_eq!(versions.len(), 4);
         assert!(versions.contains_key("sodium"));
         assert!(versions.contains_key("fabric-api"));
+        assert_eq!(versions["shader"].kind, ProjectKind::Shaderpack);
+        assert_eq!(versions["resource"].kind, ProjectKind::Resourcepack);
         assert!(!versions.contains_key("1vrSzlao"));
 
         // A missing Minecraft release is still an error when the dependency supports Fabric.

@@ -178,6 +178,8 @@ mod tests {
                             version_id: None,
                         },
                     )]),
+                    shaderpacks: BTreeMap::new(),
+                    resourcepacks: BTreeMap::new(),
                     files: BTreeMap::new(),
                 },
             )]),
