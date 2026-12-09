@@ -72,7 +72,10 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     let listing = match read_listing(cli) {
         Ok(listing) => listing,
         Err(error) if skip_if_launcher_running(error.as_ref()) => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => {
+            eprintln!("nixrinth: failed to list instances; skipping reconcile: {error}");
+            return Ok(());
+        }
     };
     let markers = read_markers(&listing);
     let mut marked: BTreeMap<String, Vec<(&Listing, &Marker)>> = BTreeMap::new();
@@ -156,16 +159,14 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
         eprintln!("nixrinth: settings: {error}");
         failures.push(format!("settings: {error}"));
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} operation(s) failed: {}",
+    if !failures.is_empty() {
+        eprintln!(
+            "nixrinth: {} operation(s) failed: {}",
             failures.len(),
             failures.join("; ")
-        )
-        .into())
+        );
     }
+    Ok(())
 }
 
 fn reconcile_instance(
@@ -421,10 +422,13 @@ mod tests {
         run(&config, &dir, cli, curl)?;
         assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
         config.instances.get_mut("fabric").unwrap().name = "Renamed".into();
-        fs::write(dir.join("fail"), "")?;
-        assert!(run(&config, &dir, cli, curl).is_err());
+        fs::write(dir.join("fail"), "update")?;
+        run(&config, &dir, cli, curl)?;
         assert_eq!(marker(&dir)?.digest, initial.digest);
         assert!(!dir.join("state.json").exists());
+        fs::remove_file(dir.join("fail"))?;
+        run(&config, &dir, cli, curl)?;
+        assert_ne!(marker(&dir)?.digest, initial.digest);
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -444,9 +448,9 @@ mod tests {
                 ("second".into(), instance("Second")),
             ]),
         };
-        fs::write(dir.join("fail"), "Second")?;
-        assert!(run(&config, &dir, cli, curl).is_err());
-        assert_eq!(marker(&dir)?.key, "first");
+        fs::write(dir.join("fail"), "First")?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(marker(&dir)?.key, "second");
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -529,6 +533,21 @@ mod tests {
         let before = fs::read(&file)?;
         run(&config, &dir, cli, curl)?;
         assert_eq!(fs::read(&file)?, before);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn skips_when_listing_fails() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        fs::write(dir.join("fail"), "list")?;
+        run(&config("Fabric Nix", true), &dir, cli, curl)?;
+        assert!(!dir.join("instances/id-1").exists());
+        assert_eq!(fs::read_to_string(dir.join("calls"))?, "instances list\n");
         fs::remove_dir_all(dir)?;
         Ok(())
     }
