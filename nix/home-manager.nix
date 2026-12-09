@@ -38,7 +38,7 @@ let
         };
         icon = lib.mkOption {
           type = lib.types.nullOr (lib.types.either fileType lib.types.str);
-          default = null;
+          default = "${pkgs.nixos-icons}/share/icons/hicolor/512x512/apps/nix-snowflake.png";
           description = "PNG icon file or store path for the launcher instance and generated local modpack.";
         };
         gameVersion = lib.mkOption {
@@ -76,6 +76,19 @@ let
           default = { };
           description = "Modrinth resourcepacks installed into resourcepacks/.";
         };
+        options = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.oneOf [
+              lib.types.bool
+              lib.types.int
+              lib.types.float
+              lib.types.str
+              (lib.types.listOf lib.types.str)
+            ]
+          );
+          default = { };
+          description = "Minecraft options.txt entries; lists are written as JSON arrays, and declared keys are patched on every reconciliation while all other options are preserved.";
+        };
         files = lib.mkOption {
           type = lib.types.attrsOf fileType;
           default = { };
@@ -105,6 +118,7 @@ let
           inherit (pack) project version;
           version_id = pack.versionId;
         }) instance.resourcepacks;
+        inherit (instance) options;
         files = lib.mapAttrs (_: source: toString source) instance.files;
       }) cfg.instances;
     }
