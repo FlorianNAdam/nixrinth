@@ -7,6 +7,31 @@
 let
   cfg = config.programs.nixrinth;
   fileType = lib.types.either lib.types.path lib.types.package;
+  keybindingType =
+    (lib.types.nullOr (lib.types.either lib.types.str (lib.types.attrsOf keybindingType)))
+    // {
+      description = "key identifier, null, or nested keybindings";
+    };
+  flattenKeybindings =
+    bindings:
+    let
+      flatten =
+        prefix: acc: attrs:
+        lib.foldlAttrs (
+          acc: name: value:
+          let
+            path = prefix ++ [ name ];
+            key = lib.concatStringsSep "." path;
+          in
+          if lib.isAttrs value then
+            flatten path acc value
+          else if builtins.hasAttr key acc then
+            throw "nixrinth: duplicate flattened keybinding ${key}"
+          else
+            acc // { "${key}" = value; }
+        ) acc attrs;
+    in
+    flatten [ ] { } bindings;
   modType = lib.types.submodule (
     { name, ... }: {
       options = {
@@ -89,6 +114,19 @@ let
           default = { };
           description = "Minecraft options.txt entries; lists are written as JSON arrays, and declared keys are patched on every reconciliation while all other options are preserved.";
         };
+        keybindings = lib.mkOption {
+          type = lib.types.attrsOf keybindingType;
+          default = { };
+          description = "Minecraft keybindings, using full binding names such as key.forward and unquoted key identifiers as values. Nested attribute names are joined with dots. Use null to unbind a key (key.keyboard.unknown). Each name is prefixed with key_ in options.txt. Duplicate flattened names and collisions with options are rejected.";
+          example = lib.literalExpression ''
+            {
+              key.forward = "key.keyboard.w";
+              key.jump = "key.keyboard.space";
+              key.attack = "key.mouse.left";
+              key.sprint = null;
+            }
+          '';
+        };
         files = lib.mkOption {
           type = lib.types.attrsOf fileType;
           default = { };
@@ -118,7 +156,18 @@ let
           inherit (pack) project version;
           version_id = pack.versionId;
         }) instance.resourcepacks;
-        inherit (instance) options;
+        options =
+          let
+            keybindings = lib.mapAttrs' (
+              name: value:
+              lib.nameValuePair "key_${name}" (if value == null then "key.keyboard.unknown" else value)
+            ) (flattenKeybindings instance.keybindings);
+            collisions = builtins.attrNames (builtins.intersectAttrs instance.options keybindings);
+          in
+          if collisions != [ ] then
+            throw "nixrinth: options and keybindings define the same keys: ${lib.concatStringsSep ", " collisions}"
+          else
+            instance.options // keybindings;
         files = lib.mapAttrs (_: source: toString source) instance.files;
       }) cfg.instances;
     }
