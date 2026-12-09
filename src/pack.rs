@@ -1,6 +1,6 @@
 use crate::{
     config::{safe_path, Instance},
-    modrinth::Version,
+    modrinth::ResolvedProject,
     Result,
 };
 use serde_json::json;
@@ -20,30 +20,34 @@ pub(crate) fn temporary_path(path: &Path) -> Result<PathBuf> {
 
 pub(crate) fn generate(
     instance: &Instance,
-    versions: &BTreeMap<String, Version>,
+    versions: &BTreeMap<String, ResolvedProject>,
     dest: &Path,
     digest: &str,
 ) -> Result<()> {
     let mut files = Vec::new();
     let mut names = HashSet::new();
-    for version in versions.values() {
+    for resolved in versions.values() {
+        let version = &resolved.version;
         let file = version
             .files
             .iter()
             .find(|file| file.primary)
             .or_else(|| version.files.first())
             .ok_or("Modrinth version has no file")?;
-        if !file.filename.ends_with(".jar")
+        let destination = format!("{}/{}", resolved.kind.directory(), file.filename);
+        if !file.filename.ends_with(resolved.kind.extension())
             || file.filename.contains('/')
             || file.filename.contains('\\')
             || file.filename == "."
             || file.filename == ".."
             || !file.url.starts_with("https://")
-            || !names.insert(file.filename.clone())
+            || !names.insert(destination.clone())
         {
-            return Err(
-                format!("invalid or duplicate Modrinth mod file: {}", file.filename).into(),
-            );
+            return Err(format!(
+                "invalid or duplicate Modrinth content file: {}",
+                file.filename
+            )
+            .into());
         }
         let sha512 = file
             .hashes
@@ -51,7 +55,7 @@ pub(crate) fn generate(
             .ok_or("Modrinth file has no sha512")?;
         let sha1 = file.hashes.get("sha1").ok_or("Modrinth file has no sha1")?;
         files.push(json!({
-            "path": format!("mods/{}", file.filename),
+            "path": destination,
             "hashes": {"sha512": sha512, "sha1": sha1},
             "downloads": [&file.url], "fileSize": file.size,
             "env": {"client": "required", "server": "unsupported"}
@@ -60,7 +64,7 @@ pub(crate) fn generate(
     files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     for name in instance.files.keys() {
         safe_path(name)?;
-        if name.starts_with("mods/") && names.contains(&name[5..]) {
+        if names.contains(name) {
             return Err(format!("override conflicts with Modrinth mod: {name}").into());
         }
     }
@@ -111,7 +115,10 @@ pub(crate) fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::ModChoice, modrinth::VersionFile};
+    use crate::{
+        config::ModChoice,
+        modrinth::{ProjectKind, ResolvedProject, Version, VersionFile},
+    };
     use serde_json::Value;
     use std::io::Read;
 
@@ -133,7 +140,7 @@ mod tests {
             96, 130,
         ];
         fs::write(&icon, icon_bytes)?;
-        let instance = Instance {
+        let mut instance = Instance {
             name: "Fabric Nix".into(),
             icon: Some(icon.clone()),
             game_version: "26.3".into(),
@@ -143,6 +150,22 @@ mod tests {
                 "sodium".into(),
                 ModChoice {
                     project: "sodium".into(),
+                    version: None,
+                    version_id: None,
+                },
+            )]),
+            shaderpacks: BTreeMap::from([(
+                "example-shader".into(),
+                ModChoice {
+                    project: "example-shader".into(),
+                    version: None,
+                    version_id: None,
+                },
+            )]),
+            resourcepacks: BTreeMap::from([(
+                "example-resource".into(),
+                ModChoice {
+                    project: "example-resource".into(),
                     version: None,
                     version_id: None,
                 },
@@ -165,17 +188,54 @@ mod tests {
                 primary: true,
             }],
         };
+        let archive_version = |project: &str, filename: &str| Version {
+            project_id: project.into(),
+            dependencies: vec![],
+            files: vec![VersionFile {
+                filename: filename.into(),
+                url: format!("https://example.test/{filename}"),
+                hashes: BTreeMap::from([
+                    ("sha512".into(), "a".repeat(128)),
+                    ("sha1".into(), "b".repeat(40)),
+                ]),
+                size: 12,
+                primary: true,
+            }],
+        };
+        let versions = BTreeMap::from([
+            (
+                "AANobbMI".into(),
+                ResolvedProject {
+                    version,
+                    kind: ProjectKind::Mod,
+                },
+            ),
+            (
+                "shader".into(),
+                ResolvedProject {
+                    version: archive_version("shader", "example-shader.zip"),
+                    kind: ProjectKind::Shaderpack,
+                },
+            ),
+            (
+                "resource".into(),
+                ResolvedProject {
+                    version: archive_version("resource", "example-resource.zip"),
+                    kind: ProjectKind::Resourcepack,
+                },
+            ),
+        ]);
         let output = dir.join("pack.mrpack");
-        generate(
-            &instance,
-            &BTreeMap::from([("AANobbMI".into(), version)]),
-            &output,
-            &"0".repeat(64),
-        )?;
+        generate(&instance, &versions, &output, &"0".repeat(64))?;
         let mut zip = zip::ZipArchive::new(fs::File::open(&output)?)?;
         let index: Value = serde_json::from_reader(zip.by_name("modrinth.index.json")?)?;
         assert_eq!(index["dependencies"]["fabric-loader"], "0.20.1");
         assert_eq!(index["files"][0]["path"], "mods/sodium.jar");
+        assert_eq!(
+            index["files"][1]["path"],
+            "resourcepacks/example-resource.zip"
+        );
+        assert_eq!(index["files"][2]["path"], "shaderpacks/example-shader.zip");
         let mut packed_icon = Vec::new();
         zip.by_name("icon.png")?.read_to_end(&mut packed_icon)?;
         assert_eq!(packed_icon, icon_bytes);
@@ -183,6 +243,17 @@ mod tests {
         zip.by_name("overrides/config/iris.properties")?
             .read_to_string(&mut contents)?;
         assert_eq!(contents, "shaderPack=none");
+        instance
+            .files
+            .insert("shaderpacks/example-shader.zip".into(), icon.clone());
+        assert!(generate(
+            &instance,
+            &versions,
+            &dir.join("conflict.mrpack"),
+            &"0".repeat(64)
+        )
+        .is_err());
+        instance.files.remove("shaderpacks/example-shader.zip");
         fs::write(&icon, b"\x89PNG\r\n\x1a\nupdated icon")?;
         assert_ne!(initial_digest, crate::config::instance_digest(&instance)?);
         fs::write(&icon, b"<svg></svg>")?;

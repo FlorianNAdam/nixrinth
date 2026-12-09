@@ -37,9 +37,9 @@ let
           description = "Launcher display name; used when creating the instance.";
         };
         icon = lib.mkOption {
-          type = lib.types.nullOr fileType;
+          type = lib.types.nullOr (lib.types.either fileType lib.types.str);
           default = null;
-          description = "PNG icon for the launcher instance and generated local modpack.";
+          description = "PNG icon file or store path for the launcher instance and generated local modpack.";
         };
         gameVersion = lib.mkOption {
           type = lib.types.str;
@@ -66,6 +66,16 @@ let
           default = { };
           description = "Top-level Modrinth projects; required dependencies are resolved automatically.";
         };
+        shaderpacks = lib.mkOption {
+          type = lib.types.attrsOf modType;
+          default = { };
+          description = "Modrinth shaderpacks installed into shaderpacks/; versions are selected for Iris.";
+        };
+        resourcepacks = lib.mkOption {
+          type = lib.types.attrsOf modType;
+          default = { };
+          description = "Modrinth resourcepacks installed into resourcepacks/.";
+        };
         files = lib.mkOption {
           type = lib.types.attrsOf fileType;
           default = { };
@@ -87,6 +97,14 @@ let
           inherit (mod) version;
           version_id = mod.versionId;
         }) instance.mods;
+        shaderpacks = lib.mapAttrs (_: pack: {
+          inherit (pack) project version;
+          version_id = pack.versionId;
+        }) instance.shaderpacks;
+        resourcepacks = lib.mapAttrs (_: pack: {
+          inherit (pack) project version;
+          version_id = pack.versionId;
+        }) instance.resourcepacks;
         files = lib.mapAttrs (_: source: toString source) instance.files;
       }) cfg.instances;
     }
@@ -125,10 +143,19 @@ in
             message = "programs.nixrinth.instances.${key}: a non-vanilla loader requires loaderVersion; vanilla must omit it";
           }
         ]
-        ++ lib.mapAttrsToList (modName: mod: {
-          assertion = mod.version == null || mod.versionId == null;
-          message = "programs.nixrinth.instances.${key}.mods.${modName}: set version or versionId, not both";
-        }) instance.mods
+        ++ lib.concatLists (
+          lib.mapAttrsToList
+            (
+              category: projects:
+              lib.mapAttrsToList (projectName: project: {
+                assertion = project.version == null || project.versionId == null;
+                message = "programs.nixrinth.instances.${key}.${category}.${projectName}: set version or versionId, not both";
+              }) projects
+            )
+            {
+              inherit (instance) mods shaderpacks resourcepacks;
+            }
+        )
       ) cfg.instances
     );
 

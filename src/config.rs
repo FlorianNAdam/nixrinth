@@ -25,6 +25,10 @@ pub(crate) struct Instance {
     pub(crate) loader: String,
     pub(crate) loader_version: Option<String>,
     pub(crate) mods: BTreeMap<String, ModChoice>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) shaderpacks: BTreeMap<String, ModChoice>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) resourcepacks: BTreeMap<String, ModChoice>,
     pub(crate) files: BTreeMap<String, PathBuf>,
 }
 
@@ -68,12 +72,20 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
     {
         return Err("invalid name, game version or loader/version combination".into());
     }
-    for (name, choice) in &instance.mods {
-        if !valid_id(&choice.project)
-            || choice.version_id.as_deref().is_some_and(|id| !valid_id(id))
-            || (choice.version.is_some() && choice.version_id.is_some())
-        {
-            return Err(format!("mod {name} has an invalid project or version choice").into());
+    for (category, projects) in [
+        ("mod", &instance.mods),
+        ("shaderpack", &instance.shaderpacks),
+        ("resourcepack", &instance.resourcepacks),
+    ] {
+        for (name, choice) in projects {
+            if !valid_id(&choice.project)
+                || choice.version_id.as_deref().is_some_and(|id| !valid_id(id))
+                || (choice.version.is_some() && choice.version_id.is_some())
+            {
+                return Err(
+                    format!("{category} {name} has an invalid project or version choice").into(),
+                );
+            }
         }
     }
     for (name, path) in &instance.files {
