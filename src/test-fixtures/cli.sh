@@ -1,6 +1,10 @@
 #!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls"
+if [ -f "$dir/launcher-running" ]; then
+  printf '%s\n' '{"schemaVersion":1,"error":{"code":"launcher_running","message":"Modrinth App is using this application directory; close the launcher and try again"}}' >&2
+  exit 1
+fi
 if [ -f "$dir/noise" ]; then
   printf '%s\n' 'Discord is disabled, clearing activity'
 fi
