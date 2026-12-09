@@ -34,6 +34,8 @@ pub(crate) struct Instance {
     pub(crate) files: BTreeMap<String, PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) options: BTreeMap<String, OptionValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) config: BTreeMap<String, crate::config_files::ConfigFile>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -132,6 +134,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
             return Err(format!("invalid options.txt entry: {name:?}").into());
         }
     }
+    crate::config_files::validate(&instance.config, &instance.files)?;
     if let Some(icon) = &instance.icon {
         let metadata = fs::metadata(icon)?;
         if !metadata.is_file() || metadata.len() < 8 || metadata.len() >= 4 * 1024 * 1024 {

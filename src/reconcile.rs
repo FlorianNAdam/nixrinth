@@ -224,11 +224,22 @@ fn reconcile_instance(
         write_marker(&path, key, &digest)?;
         Some(path)
     };
-    if instance.options.is_empty() {
+    if instance.options.is_empty() && instance.config.is_empty() {
         return Ok(());
     }
     let path = path.ok_or("CLI did not return an instance path")?;
-    crate::options::patch(&path, &instance.options)
+    let mut failures = Vec::new();
+    if let Err(error) = crate::options::patch(&path, &instance.options) {
+        failures.push(format!("options.txt: {error}"));
+    }
+    if let Err(error) = crate::config_files::patch(&path, &instance.config) {
+        failures.push(error.to_string());
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; ").into())
+    }
 }
 
 fn read_listing(cli: &str) -> Result<Vec<Listing>> {
@@ -378,6 +389,7 @@ mod tests {
             resourcepacks: BTreeMap::new(),
             files: BTreeMap::new(),
             options: BTreeMap::new(),
+            config: BTreeMap::new(),
         }
     }
 
@@ -466,6 +478,57 @@ mod tests {
         run(&config, &dir, cli, curl)?;
         assert_eq!(fs::read_to_string(&file)?, "renderDistance:16\nfov:80\n");
         assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reconciles_config_without_pack_updates_and_keeps_removed_settings() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let mut config = config("Fabric Nix", false);
+        let declaration = |value| crate::config_files::ConfigFile {
+            format: crate::config_files::Format::Json,
+            settings: serde_json::from_value(serde_json::json!({"general": {"enabled": value}}))
+                .unwrap(),
+        };
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .config
+            .insert("mod.json".into(), declaration(true));
+        run(&config, &dir, cli, curl)?;
+        let initial_digest = marker(&dir)?.digest;
+        let file = dir.join("instances/id-1/config/mod.json");
+        fs::write(&file, r#"{"general":{"enabled":true,"other":42}}"#)?;
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .config
+            .insert("mod.json".into(), declaration(false));
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&file)?)?,
+            serde_json::json!({"general":{"enabled":false,"other":42}})
+        );
+        assert_eq!(marker(&dir)?.digest, initial_digest);
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
+        fs::write(&file, r#"{"general":{"enabled":true,"other":42}}"#)?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&file)?)?,
+            serde_json::json!({"general":{"enabled":false,"other":42}})
+        );
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 4);
+        config.instances.get_mut("fabric").unwrap().config.clear();
+        let before = fs::read(&file)?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(fs::read(&file)?, before);
         fs::remove_dir_all(dir)?;
         Ok(())
     }
