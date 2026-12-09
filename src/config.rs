@@ -4,7 +4,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -18,6 +19,8 @@ pub(crate) struct Config {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Instance {
     pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) icon: Option<PathBuf>,
     pub(crate) game_version: String,
     pub(crate) loader: String,
     pub(crate) loader_version: Option<String>,
@@ -79,6 +82,21 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
             return Err(format!("missing override file: {}", path.display()).into());
         }
     }
+    if let Some(icon) = &instance.icon {
+        let metadata = fs::metadata(icon)?;
+        if !metadata.is_file() || metadata.len() < 8 || metadata.len() >= 4 * 1024 * 1024 {
+            return Err(format!(
+                "instance icon must be a PNG smaller than 4 MiB: {}",
+                icon.display()
+            )
+            .into());
+        }
+        let mut signature = [0; 8];
+        fs::File::open(icon)?.read_exact(&mut signature)?;
+        if signature != *b"\x89PNG\r\n\x1a\n" {
+            return Err(format!("instance icon is not a PNG: {}", icon.display()).into());
+        }
+    }
     Ok(())
 }
 
@@ -91,6 +109,11 @@ pub(crate) fn instance_digest(instance: &Instance) -> Result<String> {
         let mut file_hash = Sha256::new();
         io::copy(&mut fs::File::open(source)?, &mut file_hash)?;
         hash.update(file_hash.finalize());
+    }
+    if let Some(icon) = &instance.icon {
+        let mut icon_hash = Sha256::new();
+        io::copy(&mut fs::File::open(icon)?, &mut icon_hash)?;
+        hash.update(icon_hash.finalize());
     }
     Ok(format!("{:x}", hash.finalize()))
 }

@@ -36,6 +36,11 @@ let
           default = name;
           description = "Launcher display name; used when creating the instance.";
         };
+        icon = lib.mkOption {
+          type = lib.types.nullOr fileType;
+          default = null;
+          description = "PNG icon for the launcher instance and generated local modpack.";
+        };
         gameVersion = lib.mkOption {
           type = lib.types.str;
           description = "Minecraft version for this instance.";
@@ -74,6 +79,7 @@ let
       inherit (cfg) settings;
       instances = lib.mapAttrs (_: instance: {
         inherit (instance) name loader;
+        icon = if instance.icon == null then null else toString instance.icon;
         game_version = instance.gameVersion;
         loader_version = instance.loaderVersion;
         mods = lib.mapAttrs (_: mod: {
