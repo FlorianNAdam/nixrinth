@@ -143,7 +143,7 @@ mod tests {
     use super::*;
     use crate::config::{Instance, ModChoice};
     use std::{
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::symlink,
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -156,42 +156,10 @@ mod tests {
         ));
         fs::create_dir(&dir)?;
         let curl = dir.join("curl");
-        fs::write(
-            &curl,
-            r##"#!/bin/sh
-case "$*" in
-  *project/sodium/version*) printf '%s' '[{"id":"v1","version_number":"1"}]' ;;
-  *version/v1*) printf '%s' '{"project_id":"AANobbMI","files":[{"filename":"sodium.jar","url":"https://example.test/sodium.jar","hashes":{"sha512":"abc","sha1":"def"},"size":3,"primary":true}],"dependencies":[]}' ;;
-  *) exit 1 ;;
-esac
-"##,
-        )?;
         let cli = dir.join("cli");
-        fs::write(
-            &cli,
-            format!(
-                r#"#!/bin/sh
-printf '%s\n' "$*" >> '{log}'
-if [ "$2" = list ]; then
-  if [ -f '{state}' ]; then
-    printf '%s\n' '{{"schemaVersion":1,"data":[{{"id":"id-1","name":"Fabric Nix"}}]}}'
-  else
-    printf '%s\n' '{{"schemaVersion":1,"data":[]}}'
-  fi
-elif [ "$2" = update ] && [ -f '{fail}' ]; then
-  exit 1
-else
-  printf '%s\n' '{{"schemaVersion":1,"data":{{"instanceId":"id-1"}}}}'
-fi
-"#,
-                log = dir.join("calls").display(),
-                state = dir.join("state.json").display(),
-                fail = dir.join("fail").display()
-            ),
-        )?;
-        for script in [&curl, &cli] {
-            fs::set_permissions(script, fs::Permissions::from_mode(0o755))?;
-        }
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test-fixtures");
+        symlink(fixtures.join("reconcile-curl.sh"), &curl)?;
+        symlink(fixtures.join("cli.sh"), &cli)?;
         let mut config = Config {
             settings: BTreeMap::new(),
             instances: BTreeMap::from([(
