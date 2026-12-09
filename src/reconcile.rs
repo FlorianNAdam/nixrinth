@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -32,6 +32,35 @@ struct Listing {
     path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
+struct CliError {
+    command: String,
+    detail: String,
+    code: Option<String>,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.command, self.detail)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+fn launcher_running(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<CliError>()
+        .is_some_and(|error| error.code.as_deref() == Some("launcher_running"))
+}
+
+fn skip_if_launcher_running(error: &(dyn std::error::Error + 'static)) -> bool {
+    if launcher_running(error) {
+        println!("Modrinth App is running; skipping reconcile");
+        return true;
+    }
+    false
+}
+
 pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> Result<()> {
     let mut names = HashSet::new();
     for (key, instance) in &config.instances {
@@ -40,7 +69,11 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
         }
         validate(instance).map_err(|error| format!("{key}: {error}"))?;
     }
-    let listing = read_listing(cli)?;
+    let listing = match read_listing(cli) {
+        Ok(listing) => listing,
+        Err(error) if skip_if_launcher_running(error.as_ref()) => return Ok(()),
+        Err(error) => return Err(error),
+    };
     let markers = read_markers(&listing);
     let mut marked: BTreeMap<String, Vec<(&Listing, &Marker)>> = BTreeMap::new();
     for (entry, marker) in &markers {
@@ -67,6 +100,9 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
                     deleted.insert(entry.id.clone());
                 }
                 Err(error) => {
+                    if skip_if_launcher_running(error.as_ref()) {
+                        return Ok(());
+                    }
                     eprintln!("nixrinth: {}: {error}", marker.key);
                     failures.push(format!("{}: {error}", marker.key));
                 }
@@ -106,11 +142,17 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
             reconcile_instance(key, instance, existing, &cache, cli, curl)
         };
         if let Err(error) = result {
+            if skip_if_launcher_running(error.as_ref()) {
+                return Ok(());
+            }
             eprintln!("nixrinth: {key}: {error}");
             failures.push(format!("{key}: {error}"));
         }
     }
     if let Err(error) = settings::reconcile(&config.settings, cli) {
+        if skip_if_launcher_running(error.as_ref()) {
+            return Ok(());
+        }
         eprintln!("nixrinth: settings: {error}");
         failures.push(format!("settings: {error}"));
     }
@@ -234,7 +276,15 @@ pub(crate) fn cli_call(cli: &str, args: &[&str]) -> Result<Value> {
             .and_then(|response| response["error"]["message"].as_str())
             .map(str::to_owned)
             .unwrap_or_else(|| command_detail(&output));
-        return Err(format!("{command}: {detail}").into());
+        let code = response
+            .as_ref()
+            .and_then(|response| response["error"]["code"].as_str())
+            .map(str::to_owned);
+        return Err(Box::new(CliError {
+            command,
+            detail,
+            code,
+        }));
     }
     let response = response.ok_or_else(|| {
         format!(
@@ -377,6 +427,21 @@ mod tests {
         fs::write(dir.join("fail"), "Second")?;
         assert!(run(&config, &dir, cli, curl).is_err());
         assert_eq!(marker(&dir)?.key, "first");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn skips_when_launcher_is_running() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        fs::write(dir.join("launcher-running"), "")?;
+        run(&config("Fabric Nix", false), &dir, cli, curl)?;
+        assert!(!dir.join("instances/id-1").exists());
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 1);
         fs::remove_dir_all(dir)?;
         Ok(())
     }
