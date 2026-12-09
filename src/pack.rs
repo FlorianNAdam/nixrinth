@@ -90,6 +90,10 @@ pub(crate) fn generate(
         let mut archive = ZipWriter::new(out);
         archive.start_file("modrinth.index.json", SimpleFileOptions::default())?;
         archive.write_all(&serde_json::to_vec_pretty(&index)?)?;
+        if let Some(icon) = &instance.icon {
+            archive.start_file("icon.png", SimpleFileOptions::default())?;
+            io::copy(&mut fs::File::open(icon)?, &mut archive)?;
+        }
         for (name, source) in &instance.files {
             archive.start_file(format!("overrides/{name}"), SimpleFileOptions::default())?;
             io::copy(&mut fs::File::open(source)?, &mut archive)?;
@@ -121,8 +125,17 @@ mod tests {
         fs::create_dir(&dir)?;
         let config_file = dir.join("iris.properties");
         fs::write(&config_file, "shaderPack=none")?;
+        let icon = dir.join("instance.png");
+        let icon_bytes: [u8; 70] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        fs::write(&icon, icon_bytes)?;
         let instance = Instance {
             name: "Fabric Nix".into(),
+            icon: Some(icon.clone()),
             game_version: "26.3".into(),
             loader: "fabric".into(),
             loader_version: Some("0.20.1".into()),
@@ -136,6 +149,8 @@ mod tests {
             )]),
             files: BTreeMap::from([("config/iris.properties".into(), config_file)]),
         };
+        crate::config::validate(&instance)?;
+        let initial_digest = crate::config::instance_digest(&instance)?;
         let version = Version {
             project_id: "AANobbMI".into(),
             dependencies: vec![],
@@ -161,10 +176,17 @@ mod tests {
         let index: Value = serde_json::from_reader(zip.by_name("modrinth.index.json")?)?;
         assert_eq!(index["dependencies"]["fabric-loader"], "0.20.1");
         assert_eq!(index["files"][0]["path"], "mods/sodium.jar");
+        let mut packed_icon = Vec::new();
+        zip.by_name("icon.png")?.read_to_end(&mut packed_icon)?;
+        assert_eq!(packed_icon, icon_bytes);
         let mut contents = String::new();
         zip.by_name("overrides/config/iris.properties")?
             .read_to_string(&mut contents)?;
         assert_eq!(contents, "shaderPack=none");
+        fs::write(&icon, b"\x89PNG\r\n\x1a\nupdated icon")?;
+        assert_ne!(initial_digest, crate::config::instance_digest(&instance)?);
+        fs::write(&icon, b"<svg></svg>")?;
+        assert!(crate::config::validate(&instance).is_err());
         assert!(safe_path("config/../saves/world").is_err());
         fs::remove_dir_all(dir)?;
         Ok(())
