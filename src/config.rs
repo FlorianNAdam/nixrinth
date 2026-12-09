@@ -13,6 +13,8 @@ use std::{
 pub(crate) struct Config {
     pub(crate) instances: BTreeMap<String, Instance>,
     #[serde(default)]
+    pub(crate) prune: bool,
+    #[serde(default)]
     pub(crate) settings: BTreeMap<String, Value>,
 }
 
@@ -114,7 +116,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
 
 pub(crate) fn instance_digest(instance: &Instance) -> Result<String> {
     let mut hash = Sha256::new();
-    hash.update(b"nixrinth-pack-v1");
+    hash.update(b"nixrinth-pack-v2");
     hash.update(serde_json::to_vec(instance)?);
     for (name, source) in &instance.files {
         hash.update(name.as_bytes());

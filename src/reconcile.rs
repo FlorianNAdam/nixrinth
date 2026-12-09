@@ -1,5 +1,5 @@
 use crate::{
-    config::{instance_digest, validate, Config},
+    config::{instance_digest, validate, Config, Instance},
     modrinth::resolve,
     pack::{generate, temporary_path},
     settings, Result,
@@ -10,28 +10,29 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
-#[derive(Default, Deserialize, Serialize)]
-struct State {
-    instances: BTreeMap<String, Applied>,
-}
+const MARKER: &str = ".nixrinth.json";
+const MARKER_SCHEMA: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
-struct Applied {
-    id: String,
+struct Marker {
+    #[serde(rename = "schemaVersion")]
+    schema_version: u32,
+    key: String,
     digest: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct Listing {
+    id: String,
+    name: String,
+    path: Option<PathBuf>,
+}
+
 pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> Result<()> {
-    let state_path = state_dir.join("state.json");
-    let mut state: State = if state_path.exists() {
-        serde_json::from_slice(&fs::read(&state_path)?)?
-    } else {
-        State::default()
-    };
     let mut names = HashSet::new();
     for (key, instance) in &config.instances {
         if !names.insert(&instance.name) {
@@ -39,12 +40,72 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
         }
         validate(instance).map_err(|error| format!("{key}: {error}"))?;
     }
-    let cache = state_dir.join("packs");
+    let listing = read_listing(cli)?;
+    let markers = read_markers(&listing);
+    let mut marked: BTreeMap<String, Vec<(&Listing, &Marker)>> = BTreeMap::new();
+    for (entry, marker) in &markers {
+        marked
+            .entry(marker.key.clone())
+            .or_default()
+            .push((entry, marker));
+    }
+    for (key, found) in &marked {
+        if found.len() > 1 {
+            return Err(format!("multiple instances are marked as nixrinth instance {key}").into());
+        }
+    }
     let mut failures = Vec::new();
+    let mut deleted = HashSet::new();
+    for (entry, marker) in &markers {
+        if config.instances.contains_key(&marker.key) {
+            continue;
+        }
+        if config.prune {
+            println!("Deleting stale instance {} ({})", marker.key, entry.id);
+            match cli_call(cli, &["instances", "delete", &entry.id]) {
+                Ok(_) => {
+                    deleted.insert(entry.id.clone());
+                }
+                Err(error) => {
+                    eprintln!("nixrinth: {}: {error}", marker.key);
+                    failures.push(format!("{}: {error}", marker.key));
+                }
+            }
+        } else {
+            eprintln!(
+                "nixrinth: {}: instance {} is no longer declared; set prune = true to delete it",
+                marker.key, entry.id
+            );
+        }
+    }
+    let cache = state_dir.join("packs");
     for (key, instance) in &config.instances {
-        if let Err(error) =
-            reconcile_instance(key, instance, &mut state, &state_path, &cache, cli, curl)
-        {
+        let existing = marked
+            .get(key)
+            .and_then(|found| found.first())
+            .map(|(entry, marker)| (*entry, *marker));
+        let collision = if existing.is_none() {
+            listing
+                .iter()
+                .find(|entry| entry.name == instance.name && !deleted.contains(&entry.id))
+        } else {
+            None
+        };
+        let result = if let Some(collision) = collision {
+            let managed_as = markers
+                .iter()
+                .find(|(entry, _)| entry.id == collision.id)
+                .map(|(_, marker)| format!(" (managed as {})", marker.key))
+                .unwrap_or_default();
+            Err(format!(
+                "instance named {:?} exists{managed_as} but is not managed by this declaration; refusing to adopt or duplicate it",
+                instance.name
+            )
+            .into())
+        } else {
+            reconcile_instance(key, instance, existing, &cache, cli, curl)
+        };
+        if let Err(error) = result {
             eprintln!("nixrinth: {key}: {error}");
             failures.push(format!("{key}: {error}"));
         }
@@ -67,19 +128,14 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
 
 fn reconcile_instance(
     key: &str,
-    instance: &crate::config::Instance,
-    state: &mut State,
-    state_path: &Path,
+    instance: &Instance,
+    existing: Option<(&Listing, &Marker)>,
     cache: &Path,
     cli: &str,
     curl: &str,
 ) -> Result<()> {
     let digest = instance_digest(instance)?;
-    if state
-        .instances
-        .get(key)
-        .is_some_and(|applied| applied.digest == digest)
-    {
+    if existing.is_some_and(|(_, marker)| marker.digest == digest) {
         return Ok(());
     }
     fs::create_dir_all(cache)?;
@@ -89,41 +145,19 @@ fn reconcile_instance(
         println!("Resolving mods for {key}");
         generate(instance, &resolve(instance, curl)?, &file, &digest)?;
     }
-    let response = if let Some(previous) = state.instances.get(key) {
-        let listing = cli_call(cli, &["instances", "list"])?;
-        if !listing
-            .as_array()
-            .ok_or("invalid CLI instance listing")?
-            .iter()
-            .any(|entry| entry["id"] == previous.id)
-        {
-            return Err(format!("managed instance {} is missing", previous.id).into());
-        }
+    let response = if let Some((entry, _)) = existing {
         println!("Updating instance {key}");
         cli_call(
             cli,
             &[
                 "instances",
                 "update",
-                &previous.id,
+                &entry.id,
                 "--pack",
                 &file.to_string_lossy(),
             ],
         )?
     } else {
-        let listing = cli_call(cli, &["instances", "list"])?;
-        if listing
-            .as_array()
-            .ok_or("invalid CLI instance listing")?
-            .iter()
-            .any(|entry| entry["name"] == instance.name)
-        {
-            return Err(format!(
-                "instance named {:?} exists; refusing to adopt or duplicate it",
-                instance.name
-            )
-            .into());
-        }
         println!("Creating instance {key}");
         cli_call(
             cli,
@@ -137,17 +171,50 @@ fn reconcile_instance(
             ],
         )?
     };
-    let id = response["instanceId"]
+    response["instanceId"]
         .as_str()
         .ok_or("CLI did not return an instanceId")?;
-    state.instances.insert(
-        key.to_owned(),
-        Applied {
-            id: id.into(),
-            digest,
-        },
-    );
-    write_state(state_path, state)
+    let path = response["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
+        .ok_or("CLI did not return an instance path")?;
+    write_marker(&path, key, &digest)
+}
+
+fn read_listing(cli: &str) -> Result<Vec<Listing>> {
+    let listing = cli_call(cli, &["instances", "list"])?;
+    serde_json::from_value(listing)
+        .map_err(|error| format!("invalid CLI instance listing: {error}").into())
+}
+
+fn read_markers(listing: &[Listing]) -> Vec<(&Listing, Marker)> {
+    listing
+        .iter()
+        .filter_map(|entry| read_marker(entry).map(|marker| (entry, marker)))
+        .collect()
+}
+
+fn read_marker(entry: &Listing) -> Option<Marker> {
+    let marker: Marker =
+        serde_json::from_slice(&fs::read(entry.path.as_ref()?.join(MARKER)).ok()?).ok()?;
+    (marker.schema_version == MARKER_SCHEMA && !marker.key.is_empty()).then_some(marker)
+}
+
+fn write_marker(path: &Path, key: &str, digest: &str) -> Result<()> {
+    let bytes = serde_json::to_vec(&Marker {
+        schema_version: MARKER_SCHEMA,
+        key: key.into(),
+        digest: digest.into(),
+    })?;
+    let marker = path.join(MARKER);
+    if fs::read(&marker).ok().as_deref() == Some(bytes.as_slice()) {
+        return Ok(());
+    }
+    let tmp = temporary_path(&marker)?;
+    fs::write(&tmp, bytes)?;
+    fs::rename(tmp, marker)?;
+    Ok(())
 }
 
 pub(crate) fn cli_call(cli: &str, args: &[&str]) -> Result<Value> {
@@ -213,13 +280,6 @@ fn summarize(bytes: &[u8]) -> String {
     }
 }
 
-fn write_state(path: &Path, state: &State) -> Result<()> {
-    let tmp = temporary_path(path)?;
-    fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
-    fs::rename(tmp, path)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,76 +289,21 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    #[test]
-    fn creates_once_and_preserves_state_after_failed_update() -> Result<()> {
+    fn setup() -> Result<PathBuf> {
         let dir = std::env::temp_dir().join(format!(
             "nixrinth-reconcile-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
         fs::create_dir(&dir)?;
-        let curl = dir.join("curl");
-        let cli = dir.join("cli");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test-fixtures");
-        symlink(fixtures.join("reconcile-curl.sh"), &curl)?;
-        symlink(fixtures.join("cli.sh"), &cli)?;
-        let mut config = Config {
-            settings: BTreeMap::new(),
-            instances: BTreeMap::from([(
-                "fabric".into(),
-                Instance {
-                    name: "Fabric Nix".into(),
-                    icon: None,
-                    game_version: "26.3".into(),
-                    loader: "fabric".into(),
-                    loader_version: Some("0.20.1".into()),
-                    mods: BTreeMap::from([(
-                        "sodium".into(),
-                        ModChoice {
-                            project: "sodium".into(),
-                            version: None,
-                            version_id: None,
-                        },
-                    )]),
-                    shaderpacks: BTreeMap::new(),
-                    resourcepacks: BTreeMap::new(),
-                    files: BTreeMap::new(),
-                },
-            )]),
-        };
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
-        fs::write(dir.join("noise"), "")?;
-        run(&config, &dir, cli, curl)?;
-        let initial: State = serde_json::from_slice(&fs::read(dir.join("state.json"))?)?;
-        run(&config, &dir, cli, curl)?;
-        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 2);
-        config.instances.get_mut("fabric").unwrap().name = "Renamed".into();
-        fs::write(dir.join("fail"), "")?;
-        assert!(run(&config, &dir, cli, curl).is_err());
-        let after: State = serde_json::from_slice(&fs::read(dir.join("state.json"))?)?;
-        assert_eq!(
-            after.instances["fabric"].digest,
-            initial.instances["fabric"].digest
-        );
-        fs::remove_dir_all(dir)?;
-        Ok(())
+        symlink(fixtures.join("reconcile-curl.sh"), dir.join("curl"))?;
+        symlink(fixtures.join("cli.sh"), dir.join("cli"))?;
+        Ok(dir)
     }
 
-    #[test]
-    fn applies_other_instances_after_one_fails() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!(
-            "nixrinth-reconcile-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ));
-        fs::create_dir(&dir)?;
-        let curl = dir.join("curl");
-        let cli = dir.join("cli");
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test-fixtures");
-        symlink(fixtures.join("reconcile-curl.sh"), &curl)?;
-        symlink(fixtures.join("cli.sh"), &cli)?;
-        let instance = |name: &str| Instance {
+    fn instance(name: &str) -> Instance {
+        Instance {
             name: name.into(),
             icon: None,
             game_version: "26.3".into(),
@@ -315,8 +320,54 @@ mod tests {
             shaderpacks: BTreeMap::new(),
             resourcepacks: BTreeMap::new(),
             files: BTreeMap::new(),
-        };
+        }
+    }
+
+    fn config(name: &str, prune: bool) -> Config {
+        Config {
+            prune,
+            settings: BTreeMap::new(),
+            instances: BTreeMap::from([("fabric".into(), instance(name))]),
+        }
+    }
+
+    fn marker(dir: &Path) -> Result<Marker> {
+        Ok(serde_json::from_slice(&fs::read(
+            dir.join("instances/id-1").join(MARKER),
+        )?)?)
+    }
+
+    #[test]
+    fn creates_once_and_keeps_old_marker_after_failed_update() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        fs::write(dir.join("noise"), "")?;
+        let mut config = config("Fabric Nix", false);
+        run(&config, &dir, cli, curl)?;
+        let initial = marker(&dir)?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
+        config.instances.get_mut("fabric").unwrap().name = "Renamed".into();
+        fs::write(dir.join("fail"), "")?;
+        assert!(run(&config, &dir, cli, curl).is_err());
+        assert_eq!(marker(&dir)?.digest, initial.digest);
+        assert!(!dir.join("state.json").exists());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn applies_other_instances_after_one_fails() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
         let config = Config {
+            prune: false,
             settings: BTreeMap::new(),
             instances: BTreeMap::from([
                 ("first".into(), instance("First")),
@@ -324,12 +375,45 @@ mod tests {
             ]),
         };
         fs::write(dir.join("fail"), "Second")?;
+        assert!(run(&config, &dir, cli, curl).is_err());
+        assert_eq!(marker(&dir)?.key, "first");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn prunes_and_recreates_when_a_declaration_key_changes() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
         let cli = cli.to_str().ok_or("non-UTF8 test path")?;
         let curl = curl.to_str().ok_or("non-UTF8 test path")?;
-        assert!(run(&config, &dir, cli, curl).is_err());
-        let after: State = serde_json::from_slice(&fs::read(dir.join("state.json"))?)?;
-        assert!(after.instances.contains_key("first"));
-        assert!(!after.instances.contains_key("second"));
+        let path = dir.join("instances/id-1");
+        fs::create_dir_all(&path)?;
+        write_marker(&path, "old", "digest")?;
+        run(&config("Fabric Nix", true), &dir, cli, curl)?;
+        assert_eq!(marker(&dir)?.key, "fabric");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reports_or_prunes_instances_that_are_no_longer_declared() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let path = dir.join("instances/id-1");
+        fs::create_dir_all(&path)?;
+        write_marker(&path, "old", "digest")?;
+        let mut config = config("Fabric Nix", false);
+        config.instances.clear();
+        run(&config, &dir, cli, curl)?;
+        assert!(path.is_dir());
+        config.prune = true;
+        run(&config, &dir, cli, curl)?;
+        assert!(!path.exists());
         fs::remove_dir_all(dir)?;
         Ok(())
     }
