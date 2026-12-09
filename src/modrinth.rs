@@ -74,6 +74,16 @@ fn find_version(
     project: &str,
     requested: Option<&str>,
 ) -> Result<String> {
+    compatible_version(instance, curl, project, requested)?
+        .ok_or_else(|| format!("no compatible version of {project} matching {requested:?}").into())
+}
+
+fn compatible_version(
+    instance: &Instance,
+    curl: &str,
+    project: &str,
+    requested: Option<&str>,
+) -> Result<Option<String>> {
     let loader = if instance.loader == "vanilla" {
         "minecraft"
     } else {
@@ -86,19 +96,45 @@ fn find_version(
     )?;
     let id = candidates
         .as_array()
-        .and_then(|list| {
-            list.iter().find(|candidate| {
-                requested.is_none_or(|version| candidate["version_number"] == version)
-            })
-        })
-        .and_then(|version| version["id"].as_str())
-        .ok_or(format!(
-            "no compatible version of {project} matching {requested:?}"
-        ))?;
-    if !valid_id(id) {
-        return Err("invalid Modrinth version ID".into());
+        .ok_or("invalid Modrinth project versions response")?
+        .iter()
+        .find(|candidate| requested.is_none_or(|version| candidate["version_number"] == version))
+        .and_then(|version| version["id"].as_str());
+    match id {
+        Some(id) if valid_id(id) => Ok(Some(id.into())),
+        Some(_) => Err("invalid Modrinth version ID".into()),
+        None => Ok(None),
     }
-    Ok(id.into())
+}
+
+fn dependency_version(instance: &Instance, curl: &str, project: &str) -> Result<Option<String>> {
+    if let Some(id) = compatible_version(instance, curl, project, None)? {
+        return Ok(Some(id));
+    }
+
+    let metadata = api(
+        curl,
+        &format!("https://api.modrinth.com/v2/project/{project}"),
+        None,
+    )?;
+    let loaders = metadata["loaders"]
+        .as_array()
+        .ok_or("invalid Modrinth project loaders response")?;
+    let loader = if instance.loader == "vanilla" {
+        "minecraft"
+    } else {
+        &instance.loader
+    };
+    if !loaders.iter().any(|entry| entry.as_str() == Some(loader)) {
+        eprintln!("Skipping {project}: required only by another loader, not {loader}");
+        return Ok(None);
+    }
+
+    Err(format!(
+        "no {loader} version of required dependency {project} for Minecraft {}",
+        instance.game_version
+    )
+    .into())
 }
 
 pub(crate) fn resolve(instance: &Instance, curl: &str) -> Result<BTreeMap<String, Version>> {
@@ -142,7 +178,9 @@ pub(crate) fn resolve(instance: &Instance, curl: &str) -> Result<BTreeMap<String
                     return Err("invalid dependency project ID".into());
                 }
                 if !versions.contains_key(project) {
-                    pending.push_back(find_version(instance, curl, project, None)?);
+                    if let Some(id) = dependency_version(instance, curl, project)? {
+                        pending.push_back(id);
+                    }
                 }
             }
         }
@@ -156,7 +194,8 @@ mod tests {
     use crate::config::ModChoice;
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::symlink,
+        path::Path,
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -169,19 +208,9 @@ mod tests {
         ));
         fs::create_dir(&dir)?;
         let curl = dir.join("curl");
-        fs::write(
-            &curl,
-            r##"#!/bin/sh
-case "$*" in
-  *project/sodium/version*) printf '%s' '[{"id":"new","version_number":"new"},{"id":"root","version_number":"1.0"}]' ;;
-  *project/fabric-api/version*) printf '%s' '[{"id":"dep","version_number":"2.0"}]' ;;
-  *version/root*) printf '%s' '{"project_id":"sodium","files":[],"dependencies":[{"project_id":"fabric-api","dependency_type":"required"},{"project_id":"optional","dependency_type":"optional"}]}' ;;
-  *version/dep*) printf '%s' '{"project_id":"fabric-api","files":[],"dependencies":[]}' ;;
-  *) exit 1 ;;
-esac
-"##,
-        )?;
-        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755))?;
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test-fixtures/modrinth-curl.sh");
+        symlink(fixture, &curl)?;
         let instance = Instance {
             name: "Fabric".into(),
             game_version: "26.3".into(),
@@ -201,6 +230,12 @@ esac
         assert_eq!(versions.len(), 2);
         assert!(versions.contains_key("sodium"));
         assert!(versions.contains_key("fabric-api"));
+        assert!(!versions.contains_key("1vrSzlao"));
+
+        // A missing Minecraft release is still an error when the dependency supports Fabric.
+        fs::write(dir.join("supports-fabric"), "")?;
+        assert!(resolve(&instance, curl.to_str().ok_or("non-UTF8 path")?)
+            .is_err_and(|error| error.to_string().contains("required dependency 1vrSzlao")));
         fs::remove_dir_all(dir)?;
         Ok(())
     }

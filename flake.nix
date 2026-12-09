@@ -1,10 +1,27 @@
 {
   description = "Declarative Modrinth instance baselines";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    modrinth-cli = {
+      url = "github:FlorianNAdam/modrinth-cli";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    modrinth-sync = {
+      url = "github:FlorianNAdam/modrinth-sync";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      modrinth-cli,
+      modrinth-sync,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -14,6 +31,8 @@
     in
     {
       packages = forSystems (pkgs: {
+        modrinth-cli = modrinth-cli.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        modrinth-sync = modrinth-sync.packages.${pkgs.stdenv.hostPlatform.system}.default;
         default = pkgs.rustPlatform.buildRustPackage {
           pname = "nixrinth";
           version = "0.1.0";
@@ -45,11 +64,17 @@
         };
       });
 
-      homeManagerModules.default =
-        { pkgs, lib, ... }:
-        {
-          imports = [ ./nix/home-manager.nix ];
-          programs.nixrinth.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        };
+      homeManagerModules = {
+        default =
+          { pkgs, lib, ... }:
+          {
+            imports = [ ./nix/home-manager.nix ];
+            programs.nixrinth = {
+              package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              cliPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.modrinth-cli;
+            };
+          };
+        sync = modrinth-sync.homeManagerModules.default;
+      };
     };
 }
