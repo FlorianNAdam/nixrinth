@@ -6,32 +6,39 @@
 }:
 let
   cfg = config.programs.nixrinth;
+  minecraft = import ./minecraft-options.nix { inherit lib; };
   fileType = lib.types.either lib.types.path lib.types.package;
-  keybindingType =
-    (lib.types.nullOr (lib.types.either lib.types.str (lib.types.attrsOf keybindingType)))
-    // {
-      description = "key identifier, null, or nested keybindings";
-    };
-  flattenKeybindings =
-    bindings:
-    let
-      flatten =
-        prefix: acc: attrs:
-        lib.foldlAttrs (
-          acc: name: value:
-          let
-            path = prefix ++ [ name ];
-            key = lib.concatStringsSep "." path;
-          in
-          if lib.isAttrs value then
-            flatten path acc value
-          else if builtins.hasAttr key acc then
-            throw "nixrinth: duplicate flattened keybinding ${key}"
-          else
-            acc // { "${key}" = value; }
-        ) acc attrs;
-    in
-    flatten [ ] { } bindings;
+  configFileType = lib.types.submodule (
+    { config, ... }: {
+      options = {
+        format = lib.mkOption {
+          type = lib.types.enum [
+            "json"
+            "toml"
+            "properties"
+          ];
+          description = "Config file syntax; selected explicitly rather than inferred from the filename.";
+        };
+        settings = lib.mkOption {
+          type = lib.types.attrsOf (
+            if config.format == "properties" then
+              lib.types.oneOf [
+                lib.types.bool
+                lib.types.int
+                lib.types.float
+                lib.types.str
+              ]
+            else if config.format == "toml" then
+              (pkgs.formats.toml { }).type
+            else
+              (pkgs.formats.json { }).type
+          );
+          default = { };
+          description = "Freeform values to enforce. Objects/tables merge recursively; arrays replace whole values. Properties keys are flat. Removing a declaration leaves its existing value alone.";
+        };
+      };
+    }
+  );
   modType = lib.types.submodule (
     { name, ... }: {
       options = {
@@ -102,28 +109,36 @@ let
           description = "Modrinth resourcepacks installed into resourcepacks/.";
         };
         options = lib.mkOption {
-          type = lib.types.attrsOf (
-            lib.types.oneOf [
-              lib.types.bool
-              lib.types.int
-              lib.types.float
-              lib.types.str
-              (lib.types.listOf lib.types.str)
-            ]
-          );
+          type = minecraft.optionsType;
           default = { };
-          description = "Minecraft options.txt entries; lists are written as JSON arrays, and declared keys are patched on every reconciliation while all other options are preserved.";
+          description = "Typed vanilla Minecraft settings, with names and encodings based on Java 26.3. Only explicitly declared settings are managed. Use extraOptions for raw or version-specific entries.";
         };
         keybindings = lib.mkOption {
-          type = lib.types.attrsOf keybindingType;
+          type = minecraft.keybindingsType;
           default = { };
-          description = "Minecraft keybindings, using full binding names such as key.forward and unquoted key identifiers as values. Nested attribute names are joined with dots. Use null to unbind a key (key.keyboard.unknown). Each name is prefixed with key_ in options.txt. Duplicate flattened names and collisions with options are rejected.";
+          description = "Vanilla Minecraft keybindings (Java 26.3), using action names without the key. prefix, such as forward or debug.reloadChunk. Omitted bindings remain unmanaged; null unbinds an action. Use full input identifiers such as key.keyboard.w. Nested and quoted flat binding names are supported. Use extraKeybindings for mod bindings.";
           example = lib.literalExpression ''
             {
-              key.forward = "key.keyboard.w";
-              key.jump = "key.keyboard.space";
-              key.attack = "key.mouse.left";
-              key.sprint = null;
+              forward = "key.keyboard.w";
+              jump = "key.keyboard.space";
+              attack = "key.mouse.left";
+              sprint = null;
+            }
+          '';
+        };
+        extraOptions = lib.mkOption {
+          type = minecraft.extraOptionsType;
+          default = { };
+          description = "Raw options.txt entries for mods or other Minecraft versions. Strings are written verbatim (include any required JSON quotes); lists are JSON arrays. Duplicate output keys across options, keybindings, extraOptions and extraKeybindings are rejected.";
+        };
+        extraKeybindings = lib.mkOption {
+          type = minecraft.extraKeybindingsType;
+          default = { };
+          description = "Additional keybindings, using full binding names without the key_ file prefix. Nested attribute names are joined with dots. Values are written verbatim; null writes key.keyboard.unknown. Duplicate flattened names are rejected.";
+          example = lib.literalExpression ''
+            {
+              gui.xaero_open_map = "key.keyboard.o";
+              iris.keybind.reload = null;
             }
           '';
         };
@@ -132,6 +147,27 @@ let
           default = { };
           description = "Local mods and baseline config, shaderpack and resourcepack files, relative to the instance root.";
         };
+        config = lib.mkOption {
+          type = lib.types.attrsOf configFileType;
+          default = { };
+          description = "Files relative to the instance config/ directory. Declared settings are reconciled on every run, preserving undeclared settings and files. Missing files are created; empty settings do nothing. Invalid existing files are left untouched and reported. JSON formatting may change; TOML and properties preserve unrelated formatting and comments. Paths must not overlap files overrides.";
+          example = lib.literalExpression ''
+            {
+              "sodium-options.json" = {
+                format = "json";
+                settings.quality.weather_quality = "FAST";
+              };
+              "example.toml" = {
+                format = "toml";
+                settings.general.enabled = true;
+              };
+              "iris.properties" = {
+                format = "properties";
+                settings.enableShaders = true;
+              };
+            }
+          '';
+        };
       };
     }
   );
@@ -139,7 +175,7 @@ let
     builtins.toJSON {
       inherit (cfg) prune settings;
       instances = lib.mapAttrs (_: instance: {
-        inherit (instance) name loader;
+        inherit (instance) name loader config;
         icon = if instance.icon == null then null else toString instance.icon;
         game_version = instance.gameVersion;
         loader_version = instance.loaderVersion;
@@ -156,18 +192,7 @@ let
           inherit (pack) project version;
           version_id = pack.versionId;
         }) instance.resourcepacks;
-        options =
-          let
-            keybindings = lib.mapAttrs' (
-              name: value:
-              lib.nameValuePair "key_${name}" (if value == null then "key.keyboard.unknown" else value)
-            ) (flattenKeybindings instance.keybindings);
-            collisions = builtins.attrNames (builtins.intersectAttrs instance.options keybindings);
-          in
-          if collisions != [ ] then
-            throw "nixrinth: options and keybindings define the same keys: ${lib.concatStringsSep ", " collisions}"
-          else
-            instance.options // keybindings;
+        options = minecraft.encode instance;
         files = lib.mapAttrs (_: source: toString source) instance.files;
       }) cfg.instances;
     }
@@ -211,6 +236,18 @@ in
             message = "programs.nixrinth.instances.${key}: a non-vanilla loader requires loaderVersion; vanilla must omit it";
           }
         ]
+        ++ lib.mapAttrsToList (path: _: {
+          assertion =
+            let
+              parts = lib.splitString "/" path;
+              target = "config/${path}";
+              overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
+            in
+            lib.all (part: part != "" && part != "." && part != "..") parts
+            && !(lib.any (other: overlaps target other) (builtins.attrNames instance.files))
+            && !(lib.any (other: other != path && overlaps path other) (builtins.attrNames instance.config));
+          message = "programs.nixrinth.instances.${key}.config.${path}: paths must be relative to config/, without empty, . or .. components, and must not overlap other config declarations or files overrides";
+        }) instance.config
         ++ lib.concatLists (
           lib.mapAttrsToList
             (

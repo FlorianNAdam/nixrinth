@@ -1,7 +1,9 @@
 mod config;
+mod config_files;
 mod modrinth;
 mod options;
 mod pack;
+mod properties;
 mod reconcile;
 mod settings;
 
