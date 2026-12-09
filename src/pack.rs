@@ -82,7 +82,7 @@ pub(crate) fn generate(
     }
     let index = json!({
         "game": "minecraft", "formatVersion": 1,
-        "name": instance.name, "versionId": format!("nixrinth-{}", &digest[..16]),
+        "name": format!("Nixrinth | {}", instance.name), "versionId": format!("nixrinth-{}", &digest[..16]),
         "files": files, "dependencies": dependencies
     });
     let tmp = temporary_path(dest)?;
@@ -230,6 +230,7 @@ mod tests {
         let mut zip = zip::ZipArchive::new(fs::File::open(&output)?)?;
         let index: Value = serde_json::from_reader(zip.by_name("modrinth.index.json")?)?;
         assert_eq!(index["dependencies"]["fabric-loader"], "0.20.1");
+        assert_eq!(index["name"], "Nixrinth | Fabric Nix");
         assert_eq!(index["files"][0]["path"], "mods/sodium.jar");
         assert_eq!(
             index["files"][1]["path"],

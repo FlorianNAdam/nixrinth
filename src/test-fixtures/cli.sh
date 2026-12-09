@@ -10,12 +10,17 @@ if [ -f "$dir/fail" ]; then
     *"$needle"*) exit 1 ;;
   esac
 fi
+instance="$dir/instances/id-1"
 if [ "$2" = list ]; then
-  if [ -f "$dir/state.json" ]; then
-    printf '%s\n' '{"schemaVersion":1,"data":[{"id":"id-1","name":"Fabric Nix"}]}'
+  if [ -d "$instance" ]; then
+    printf '{"schemaVersion":1,"data":[{"id":"id-1","name":"Fabric Nix","path":"%s"}]}\n' "$instance"
   else
     printf '%s\n' '{"schemaVersion":1,"data":[]}'
   fi
+elif [ "$2" = delete ]; then
+  rm -rf "$instance"
+  printf '{"schemaVersion":1,"data":{"instanceId":"%s","deleted":true}}\n' "$3"
 else
-  printf '%s\n' '{"schemaVersion":1,"data":{"instanceId":"id-1"}}'
+  mkdir -p "$instance"
+  printf '{"schemaVersion":1,"data":{"instanceId":"id-1","path":"%s"}}\n' "$instance"
 fi

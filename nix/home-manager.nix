@@ -86,7 +86,7 @@ let
   );
   manifest = pkgs.writeText "nixrinth-instances.json" (
     builtins.toJSON {
-      inherit (cfg) settings;
+      inherit (cfg) prune settings;
       instances = lib.mapAttrs (_: instance: {
         inherit (instance) name loader;
         icon = if instance.icon == null then null else toString instance.icon;
@@ -124,7 +124,12 @@ in
     instances = lib.mkOption {
       type = lib.types.attrsOf instanceType;
       default = { };
-      description = "Managed instances; removing a declaration does not delete the launcher instance.";
+      description = "Managed instances; removing a declaration does not delete the launcher instance unless prune is enabled.";
+    };
+    prune = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Delete instances marked as managed by nixrinth when their declaration is removed. Destructive: also deletes their worlds and configuration.";
     };
     settings = lib.mkOption {
       type = lib.types.attrsOf ((pkgs.formats.json { }).type);
