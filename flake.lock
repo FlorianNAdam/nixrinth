@@ -91,11 +91,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796843063,
-        "narHash": "sha256-YGBfFAilXiUCVJRSzhABSQxw2QLVh67VQPvr29TErik=",
+        "lastModified": 1796847433,
+        "narHash": "sha256-+atBf3CNA5vZyhyDGFOiK21JnaBU2tc+cEInJUmg8fY=",
         "owner": "FlorianNAdam",
         "repo": "modrinth-cli",
-        "rev": "fd1b1b11edf4a0af41a8fe0b7c4f7606d5f8f085",
+        "rev": "3065bdc714dd9c210ce2ebd5025edda9caefc7a1",
         "type": "github"
       },
       "original": {
