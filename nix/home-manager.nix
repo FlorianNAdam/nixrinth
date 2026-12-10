@@ -256,6 +256,12 @@ in
       type = lib.types.package;
       description = "Package providing modrinth-cli.";
     };
+    appPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.modrinth-app;
+      defaultText = lib.literalExpression "pkgs.modrinth-app";
+      description = "Modrinth App launcher package to install.";
+    };
     instances = lib.mkOption {
       type = lib.types.attrsOf instanceType;
       default = { };
@@ -359,6 +365,7 @@ in
     home.packages = [
       cfg.package
       cfg.cliPackage
+      cfg.appPackage
     ];
 
     systemd.user.services.nixrinth = {
