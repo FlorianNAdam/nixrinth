@@ -26,7 +26,7 @@
     "fenix_2": {
       "inputs": {
         "nixpkgs": [
-          "modrinth-sync",
+          "xaero-sync",
           "naersk",
           "nixpkgs"
         ],
@@ -91,38 +91,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796847433,
-        "narHash": "sha256-+atBf3CNA5vZyhyDGFOiK21JnaBU2tc+cEInJUmg8fY=",
+        "lastModified": 1796919385,
+        "narHash": "sha256-UtQDtmNESWUWdY0aWXC1Gy7mCnnfKHSl1hhCAG0llSk=",
         "owner": "FlorianNAdam",
         "repo": "modrinth-cli",
-        "rev": "3065bdc714dd9c210ce2ebd5025edda9caefc7a1",
+        "rev": "8a2f78b329ce12f29b5adc148fc567cc05765369",
         "type": "github"
       },
       "original": {
         "owner": "FlorianNAdam",
         "repo": "modrinth-cli",
-        "type": "github"
-      }
-    },
-    "modrinth-sync": {
-      "inputs": {
-        "flake-utils": "flake-utils_2",
-        "naersk": "naersk_2",
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796895557,
-        "narHash": "sha256-TRXOJ0ttNejjQ6i3zBiq0+Vi3IERZymgZBrHIkrVUvc=",
-        "owner": "FlorianNAdam",
-        "repo": "modrinth-sync",
-        "rev": "ec78bedcba13536addfb92aea7f8fc1b99045ed0",
-        "type": "github"
-      },
-      "original": {
-        "owner": "FlorianNAdam",
-        "repo": "modrinth-sync",
         "type": "github"
       }
     },
@@ -152,7 +130,7 @@
       "inputs": {
         "fenix": "fenix_2",
         "nixpkgs": [
-          "modrinth-sync",
+          "xaero-sync",
           "nixpkgs"
         ]
       },
@@ -189,8 +167,8 @@
     "root": {
       "inputs": {
         "modrinth-cli": "modrinth-cli",
-        "modrinth-sync": "modrinth-sync",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "xaero-sync": "xaero-sync"
       }
     },
     "rust-analyzer-src": {
@@ -254,6 +232,28 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "xaero-sync": {
+      "inputs": {
+        "flake-utils": "flake-utils_2",
+        "naersk": "naersk_2",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796917051,
+        "narHash": "sha256-ATasktyhsNx3FXzG05ZkxiByNNGoy5MFpgjyy0MX4WE=",
+        "owner": "FlorianNAdam",
+        "repo": "xaero-sync",
+        "rev": "8f8e03e63dfc64b9da871129410c0678b7108901",
+        "type": "github"
+      },
+      "original": {
+        "owner": "FlorianNAdam",
+        "repo": "xaero-sync",
         "type": "github"
       }
     }
