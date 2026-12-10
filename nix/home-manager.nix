@@ -12,8 +12,19 @@ let
   overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
   resolvedLinks =
     instance:
-    instance.symlinks
-    // lib.mapAttrs (path: group: "${cfg.sharedDirectory}/${group}/${path}") instance.sharedDirs;
+    lib.mapAttrs
+      (_: destination: {
+        kind = "directory";
+        inherit destination;
+      })
+      (
+        instance.symlinks
+        // lib.mapAttrs (path: group: "${cfg.sharedDirectory}/${group}/${path}") instance.sharedDirs
+      )
+    // lib.mapAttrs (path: group: {
+      kind = "file";
+      destination = "${cfg.sharedDirectory}/${group}/${path}";
+    }) instance.sharedFiles;
   fileType = lib.types.either lib.types.path lib.types.package;
   configFileType = lib.types.submodule (
     { config, ... }: {
@@ -165,13 +176,22 @@ let
           };
           description = "Instance-relative directories to share. Values are single-component group names; destinations are sharedDirectory/<group>/<path>. Missing destinations are created. Existing empty directories are replaced; nonempty directories and unexpected links are preserved and reported. Removing an entry removes its unchanged managed link, never its destination data.";
         };
+        sharedFiles = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+          example = {
+            "command_history.txt" = "default";
+            "servers.dat" = "main";
+          };
+          description = "Instance-relative mutable files to share. Values are single-component group names; destinations are sharedDirectory/<group>/<path>. Destination parent directories are created, but missing files are left for the game to initialize through the link. Existing local files and unexpected links are preserved and reported. Existing destinations must be regular files. Removing an entry removes its unchanged managed link, never its destination data. Paths must not overlap other links or managed files.";
+        };
         symlinks = lib.mkOption {
           type = lib.types.attrsOf lib.types.str;
           default = { };
           example = {
             screenshots = "/storage/minecraft/screenshots";
           };
-          description = "Instance-relative directory paths to link to absolute mutable destinations. Uses the same creation, conflict and removal behavior as sharedDirs. Paths must not overlap sharedDirs or other managed files.";
+          description = "Instance-relative directory paths to link to absolute mutable destinations. Uses the same creation, conflict and removal behavior as sharedDirs. Paths must not overlap sharedDirs, sharedFiles or other managed files.";
         };
         config = lib.mkOption {
           type = lib.types.attrsOf configFileType;
@@ -244,12 +264,12 @@ in
     sharedDirectory = lib.mkOption {
       type = lib.types.str;
       default = "${config.xdg.stateHome}/nixrinth/shared";
-      description = "Absolute root for sharedDirs storage. Contains persistent user data and is never deleted by nixrinth.";
+      description = "Absolute root for sharedDirs and sharedFiles storage. Contains persistent user data and is never deleted by nixrinth.";
     };
     prune = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Delete instances marked as managed by nixrinth when their declaration is removed. Destructive: also deletes their local worlds and configuration. Symlink destinations and sharedDirs storage are retained.";
+      description = "Delete instances marked as managed by nixrinth when their declaration is removed. Destructive: also deletes their local worlds and configuration. Symlink destinations and sharedDirs/sharedFiles storage are retained.";
     };
     settings = lib.mkOption {
       type = lib.types.attrsOf ((pkgs.formats.json { }).type);
@@ -274,14 +294,26 @@ in
             message = "programs.nixrinth.instances.${key}: a non-vanilla loader requires loaderVersion; vanilla must omit it";
           }
         ]
-        ++ lib.mapAttrsToList (path: group: {
-          assertion = relativePath group && !(lib.hasInfix "/" group);
-          message = "programs.nixrinth.instances.${key}.sharedDirs.${path}: group must be a single path component";
-        }) instance.sharedDirs
-        ++ lib.mapAttrsToList (path: destination: {
+        ++
+          lib.concatMap
+            (
+              kind:
+              lib.mapAttrsToList (path: group: {
+                assertion = relativePath group && !(lib.hasInfix "/" group);
+                message = "programs.nixrinth.instances.${key}.${kind}.${path}: group must be a single path component";
+              }) instance.${kind}
+            )
+            [
+              "sharedDirs"
+              "sharedFiles"
+            ]
+        ++ lib.mapAttrsToList (path: link: {
           assertion =
             let
-              paths = (builtins.attrNames instance.symlinks) ++ (builtins.attrNames instance.sharedDirs);
+              paths =
+                (builtins.attrNames instance.symlinks)
+                ++ (builtins.attrNames instance.sharedDirs)
+                ++ (builtins.attrNames instance.sharedFiles);
               protected =
                 (builtins.attrNames instance.files)
                 ++ (map (name: "config/${name}") (builtins.attrNames instance.config))
@@ -291,7 +323,7 @@ in
                 ];
             in
             relativePath path
-            && lib.hasPrefix "/" destination
+            && lib.hasPrefix "/" link.destination
             && lib.length (lib.filter (other: overlaps path other) paths) == 1
             && !(lib.any (other: overlaps path other) protected);
           message = "programs.nixrinth.instances.${key}: link ${path} must be relative, have an absolute destination, and not overlap other links or managed files";

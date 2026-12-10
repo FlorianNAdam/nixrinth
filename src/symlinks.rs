@@ -1,4 +1,5 @@
 use crate::{config::Instance, pack::temporary_path, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -6,6 +7,21 @@ use std::{
     os::unix::fs::symlink,
     path::{Path, PathBuf},
 };
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "destination", rename_all = "snake_case")]
+pub(crate) enum Link {
+    Directory(PathBuf),
+    File(PathBuf),
+}
+
+impl Link {
+    fn destination(&self) -> &Path {
+        match self {
+            Self::Directory(path) | Self::File(path) => path,
+        }
+    }
+}
 
 pub(crate) fn relative_path(name: &str) -> Result<()> {
     if name
@@ -25,9 +41,9 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
         .chain(instance.config.keys().map(|name| format!("config/{name}")))
         .chain(["options.txt".into(), ".nixrinth.json".into()])
         .collect::<Vec<_>>();
-    for (name, destination) in &instance.symlinks {
+    for (name, link) in &instance.symlinks {
         relative_path(name)?;
-        if !destination.is_absolute() {
+        if !link.destination().is_absolute() {
             return Err(format!("link {name}: destination must be absolute").into());
         }
         let path = Path::new(name);
@@ -81,7 +97,7 @@ fn parents(root: &Path, name: &str, create: bool) -> Result<bool> {
 
 pub(crate) fn reconcile(
     root: &Path,
-    declared: &BTreeMap<String, PathBuf>,
+    declared: &BTreeMap<String, Link>,
     owned: &mut BTreeMap<String, PathBuf>,
 ) -> Result<()> {
     let mut failures = Vec::new();
@@ -114,11 +130,11 @@ pub(crate) fn reconcile(
             failures.push(format!("link {name}: {error}"));
         }
     }
-    for (name, destination) in declared {
-        let result = install(root, name, destination, owned.get(name));
+    for (name, link) in declared {
+        let result = install(root, name, link, owned.get(name));
         match result {
             Ok(()) => {
-                owned.insert(name.clone(), destination.clone());
+                owned.insert(name.clone(), link.destination().to_path_buf());
             }
             Err(error) => failures.push(format!("link {name}: {error}")),
         }
@@ -130,7 +146,9 @@ pub(crate) fn reconcile(
     }
 }
 
-fn install(root: &Path, name: &str, destination: &Path, previous: Option<&PathBuf>) -> Result<()> {
+fn install(root: &Path, name: &str, link: &Link, previous: Option<&PathBuf>) -> Result<()> {
+    let destination = link.destination();
+    let file = matches!(link, Link::File(_));
     parents(root, name, true)?;
     if !destination.is_absolute() {
         return Err("destination must be absolute".into());
@@ -151,9 +169,9 @@ fn install(root: &Path, name: &str, destination: &Path, previous: Option<&PathBu
             }
         } else if previous.is_some() {
             return Err("previously managed link was replaced; leaving it untouched".into());
-        } else if !metadata.is_dir() || fs::read_dir(&path)?.next().is_some() {
+        } else if file || !metadata.is_dir() || fs::read_dir(&path)?.next().is_some() {
             return Err(format!(
-                "instance path contains data; move it to {}, then remove the empty instance directory and retry",
+                "instance path contains data; move it to {}, then remove the instance path and retry",
                 destination.display()
             ).into());
         }
@@ -170,8 +188,18 @@ fn install(root: &Path, name: &str, destination: &Path, previous: Option<&PathBu
     if fs::canonicalize(&ancestor)?.starts_with(&root) {
         return Err("destination must be outside the instance".into());
     }
-    fs::create_dir_all(destination)?;
-    if overlaps(&root, &fs::canonicalize(destination)?) {
+    if file {
+        match fs::metadata(destination) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err("destination must be a regular file".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::create_dir_all(destination.parent().ok_or("destination has no parent")?)?;
+    } else {
+        fs::create_dir_all(destination)?;
+    }
+    if destination.exists() && overlaps(&root, &fs::canonicalize(destination)?) {
         return Err("destination must not contain or be inside the instance".into());
     }
     if matching {
@@ -205,11 +233,75 @@ mod tests {
     }
 
     #[test]
+    fn shared_files_initialize_through_links_and_preserve_data() -> Result<()> {
+        let dir = setup()?;
+        let root = dir.join("instance");
+        let destination = dir.join("shared/main/servers.dat");
+        let mut files = BTreeMap::from([("servers.dat".into(), Link::File(destination.clone()))]);
+        let mut owned = BTreeMap::new();
+        let dirs = BTreeMap::new();
+        reconcile(&root, &files, &mut owned)?;
+        assert!(destination.parent().unwrap().is_dir());
+        assert!(!destination.exists());
+        fs::write(root.join("servers.dat"), "server data")?;
+        assert_eq!(fs::read_to_string(&destination)?, "server data");
+        owned.clear();
+        reconcile(&root, &files, &mut owned)?;
+        assert_eq!(owned["servers.dat"], destination);
+        let next = dir.join("shared/other/servers.dat");
+        fs::create_dir_all(next.parent().unwrap())?;
+        fs::write(&next, "other servers")?;
+        files.insert("servers.dat".into(), Link::File(next.clone()));
+        reconcile(&root, &files, &mut owned)?;
+        assert_eq!(
+            fs::read_to_string(root.join("servers.dat"))?,
+            "other servers"
+        );
+        reconcile(&root, &dirs, &mut owned)?;
+        assert!(owned.is_empty());
+        assert!(fs::symlink_metadata(root.join("servers.dat")).is_err());
+        assert_eq!(fs::read_to_string(&destination)?, "server data");
+        assert_eq!(fs::read_to_string(&next)?, "other servers");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_files_reject_conflicts_and_invalid_destinations() -> Result<()> {
+        let dir = setup()?;
+        let root = dir.join("instance");
+        let destination = dir.join("shared/servers.dat");
+        let files = BTreeMap::from([("servers.dat".into(), Link::File(destination.clone()))]);
+        let mut owned = BTreeMap::new();
+        fs::write(root.join("servers.dat"), "local data")?;
+        assert!(reconcile(&root, &files, &mut owned).is_err());
+        assert_eq!(fs::read_to_string(root.join("servers.dat"))?, "local data");
+        fs::remove_file(root.join("servers.dat"))?;
+        symlink(dir.join("modrinth/servers.dat"), root.join("servers.dat"))?;
+        assert!(reconcile(&root, &files, &mut owned).is_err());
+        assert_eq!(
+            fs::read_link(root.join("servers.dat"))?,
+            dir.join("modrinth/servers.dat")
+        );
+        fs::remove_file(root.join("servers.dat"))?;
+        fs::create_dir_all(&destination)?;
+        assert!(reconcile(&root, &files, &mut owned).is_err());
+        assert!(owned.is_empty());
+        assert!(fs::symlink_metadata(root.join("servers.dat")).is_err());
+        for destination in [root.join("new.dat"), dir.clone()] {
+            let files = BTreeMap::from([("servers.dat".into(), Link::File(destination))]);
+            assert!(reconcile(&root, &files, &mut owned).is_err());
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn creates_adopts_retargets_and_removes_without_deleting_data() -> Result<()> {
         let dir = setup()?;
         let root = dir.join("instance");
         let destination = dir.join("shared/main/saves");
-        let mut declared = BTreeMap::from([("saves".into(), destination.clone())]);
+        let mut declared = BTreeMap::from([("saves".into(), Link::Directory(destination.clone()))]);
         let mut owned = BTreeMap::new();
         fs::create_dir(root.join("saves"))?;
         reconcile(&root, &declared, &mut owned)?;
@@ -218,9 +310,9 @@ mod tests {
         fs::write(destination.join("world"), "world data")?;
         owned.clear();
         reconcile(&root, &declared, &mut owned)?;
-        assert_eq!(owned, declared);
+        assert_eq!(owned["saves"], destination);
         let next = dir.join("shared/modded/saves");
-        declared.insert("saves".into(), next.clone());
+        declared.insert("saves".into(), Link::Directory(next.clone()));
         reconcile(&root, &declared, &mut owned)?;
         assert_eq!(fs::read_link(root.join("saves"))?, next);
         reconcile(&root, &BTreeMap::new(), &mut owned)?;
@@ -239,8 +331,11 @@ mod tests {
         fs::create_dir(root.join("saves"))?;
         fs::write(root.join("saves/world"), "existing")?;
         let declared = BTreeMap::from([
-            ("saves".into(), dir.join("shared/saves")),
-            ("screenshots".into(), dir.join("shared/screenshots")),
+            ("saves".into(), Link::Directory(dir.join("shared/saves"))),
+            (
+                "screenshots".into(),
+                Link::Directory(dir.join("shared/screenshots")),
+            ),
         ]);
         let mut owned = BTreeMap::new();
         assert!(reconcile(&root, &declared, &mut owned).is_err());
@@ -269,15 +364,16 @@ mod tests {
         let external = dir.join("external");
         fs::create_dir(&external)?;
         symlink(&external, root.join("parent"))?;
-        let declared = BTreeMap::from([("parent/nested".into(), dir.join("shared"))]);
+        let declared =
+            BTreeMap::from([("parent/nested".into(), Link::Directory(dir.join("shared")))]);
         let mut owned = BTreeMap::new();
         assert!(reconcile(&root, &declared, &mut owned).is_err());
         assert!(!external.join("nested").exists());
-        owned = declared.clone();
+        owned = BTreeMap::from([("parent/nested".into(), dir.join("shared"))]);
         assert!(reconcile(&root, &BTreeMap::new(), &mut owned).is_err());
         symlink(&root, dir.join("alias"))?;
         for destination in [root.join("new"), dir.join("alias/new"), dir.clone()] {
-            let declared = BTreeMap::from([("saves".into(), destination)]);
+            let declared = BTreeMap::from([("saves".into(), Link::Directory(destination))]);
             assert!(reconcile(&root, &declared, &mut BTreeMap::new()).is_err());
             assert!(fs::symlink_metadata(root.join("saves")).is_err());
         }

@@ -145,7 +145,10 @@ let
             sharedDirectory = "/storage/minecraft";
           }
           {
-            saves = "/storage/minecraft/main/saves";
+            saves = {
+              kind = "directory";
+              destination = "/storage/minecraft/main/saves";
+            };
           }
           {
             config = declarations;
@@ -163,9 +166,18 @@ let
       builtins.deepSeq
         (evaluateWithLinks
           {
-            saves = "/home/test/.local/state/nixrinth/shared/main/saves";
-            screenshots = "/home/test/.local/state/nixrinth/shared/default/screenshots";
-            "resourcepacks/shared" = "/storage/packs";
+            saves = {
+              kind = "directory";
+              destination = "/home/test/.local/state/nixrinth/shared/main/saves";
+            };
+            screenshots = {
+              kind = "directory";
+              destination = "/home/test/.local/state/nixrinth/shared/default/screenshots";
+            };
+            "resourcepacks/shared" = {
+              kind = "directory";
+              destination = "/storage/packs";
+            };
           }
           {
             config = declarations;
@@ -209,6 +221,55 @@ let
           "/absolute"
         ];
     relativeDestination = !assertionsPass { symlinks.saves = "relative"; };
+    sharedFilesManifest =
+      builtins.deepSeq
+        (evaluateWithSettings { sharedDirectory = "/storage/minecraft"; }
+          {
+            "servers.dat" = {
+              kind = "file";
+              destination = "/storage/minecraft/main/servers.dat";
+            };
+            "nested/history.txt" = {
+              kind = "file";
+              destination = "/storage/minecraft/default/nested/history.txt";
+            };
+          }
+          {
+            config = declarations;
+            sharedFiles = {
+              "servers.dat" = "main";
+              "nested/history.txt" = "default";
+            };
+          }
+        ).systemd
+        true;
+    invalidSharedFiles = lib.all (entry: !assertionsPass entry) [
+      { sharedFiles."../outside" = "main"; }
+      { sharedFiles."servers.dat" = "nested/group"; }
+      { sharedFiles."servers.dat" = ""; }
+      { sharedFiles."options.txt" = "main"; }
+      { sharedFiles.".nixrinth.json" = "main"; }
+      {
+        sharedFiles."config/mod.json" = "main";
+        config."mod.json".format = "json";
+      }
+      {
+        sharedFiles."resourcepacks/pack.zip" = "main";
+        files."resourcepacks/pack.zip" = ./home-manager.nix;
+      }
+      {
+        sharedFiles."servers.dat" = "main";
+        sharedDirs."servers.dat" = "main";
+      }
+      {
+        sharedFiles."servers.dat" = "main";
+        symlinks."servers.dat" = "/storage/servers.dat";
+      }
+      {
+        sharedFiles."nested/file" = "main";
+        sharedDirs.nested = "main";
+      }
+    ];
     duplicateLink =
       !assertionsPass {
         sharedDirs.saves = "main";
