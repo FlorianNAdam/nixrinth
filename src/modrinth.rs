@@ -307,6 +307,7 @@ mod tests {
             files: BTreeMap::new(),
             options: BTreeMap::new(),
             config: BTreeMap::new(),
+            symlinks: BTreeMap::new(),
         };
         let versions = resolve(&instance, curl.to_str().ok_or("non-UTF8 path")?)?;
         assert_eq!(versions.len(), 4);

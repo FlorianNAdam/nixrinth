@@ -17,12 +17,14 @@ use std::{
 const MARKER: &str = ".nixrinth.json";
 const MARKER_SCHEMA: u32 = 1;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Marker {
     #[serde(rename = "schemaVersion")]
     schema_version: u32,
     key: String,
     digest: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    symlinks: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -95,6 +97,24 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     for (entry, marker) in &markers {
         if config.instances.contains_key(&marker.key) {
             continue;
+        }
+        if !marker.symlinks.is_empty() {
+            let result = (|| -> Result<()> {
+                let path = entry
+                    .path
+                    .as_ref()
+                    .ok_or("CLI did not return an instance path")?;
+                let mut marker = marker.clone();
+                let result =
+                    crate::symlinks::reconcile(path, &BTreeMap::new(), &mut marker.symlinks);
+                save_marker(path, &marker)?;
+                result
+            })();
+            if let Err(error) = result {
+                eprintln!("nixrinth: {}: {error}", marker.key);
+                failures.push(format!("{}: {error}", marker.key));
+                continue;
+            }
         }
         if config.prune {
             println!("Deleting stale instance {} ({})", marker.key, entry.id);
@@ -222,14 +242,34 @@ fn reconcile_instance(
             .map(PathBuf::from)
             .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
             .ok_or("CLI did not return an instance path")?;
-        write_marker(&path, key, &digest)?;
+        save_marker(
+            &path,
+            &Marker {
+                schema_version: MARKER_SCHEMA,
+                key: key.into(),
+                digest: digest.clone(),
+                symlinks: existing
+                    .map(|(_, marker)| marker.symlinks.clone())
+                    .unwrap_or_default(),
+            },
+        )?;
         Some(path)
     };
-    if instance.options.is_empty() && instance.config.is_empty() {
+    if instance.options.is_empty()
+        && instance.config.is_empty()
+        && instance.symlinks.is_empty()
+        && !existing.is_some_and(|(_, marker)| !marker.symlinks.is_empty())
+    {
         return Ok(());
     }
     let path = path.ok_or("CLI did not return an instance path")?;
     let mut failures = Vec::new();
+    let mut marker: Marker = serde_json::from_slice(&fs::read(path.join(MARKER))?)?;
+    if let Err(error) = crate::symlinks::reconcile(&path, &instance.symlinks, &mut marker.symlinks)
+    {
+        failures.push(error.to_string());
+    }
+    save_marker(&path, &marker)?;
     if let Err(error) = crate::options::patch(&path, &instance.options) {
         failures.push(format!("options.txt: {error}"));
     }
@@ -262,12 +302,26 @@ fn read_marker(entry: &Listing) -> Option<Marker> {
     (marker.schema_version == MARKER_SCHEMA && !marker.key.is_empty()).then_some(marker)
 }
 
+#[cfg(test)]
 fn write_marker(path: &Path, key: &str, digest: &str) -> Result<()> {
-    let bytes = serde_json::to_vec(&Marker {
-        schema_version: MARKER_SCHEMA,
-        key: key.into(),
-        digest: digest.into(),
-    })?;
+    let symlinks = match fs::read(path.join(MARKER)) {
+        Ok(bytes) => serde_json::from_slice::<Marker>(&bytes)?.symlinks,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => return Err(error.into()),
+    };
+    save_marker(
+        path,
+        &Marker {
+            schema_version: MARKER_SCHEMA,
+            key: key.into(),
+            digest: digest.into(),
+            symlinks,
+        },
+    )
+}
+
+fn save_marker(path: &Path, value: &Marker) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
     let marker = path.join(MARKER);
     if fs::read(&marker).ok().as_deref() == Some(bytes.as_slice()) {
         return Ok(());
@@ -391,6 +445,7 @@ mod tests {
             files: BTreeMap::new(),
             options: BTreeMap::new(),
             config: BTreeMap::new(),
+            symlinks: BTreeMap::new(),
         }
     }
 
@@ -406,6 +461,102 @@ mod tests {
         Ok(serde_json::from_slice(&fs::read(
             dir.join("instances/id-1").join(MARKER),
         )?)?)
+    }
+
+    #[test]
+    fn reconciles_links_without_pack_updates_and_preserves_ownership_across_updates() -> Result<()>
+    {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let mut config = config("Fabric Nix", false);
+        // Create with an old-style marker, then introduce link declarations.
+        run(&config, &dir, cli, curl)?;
+        let initial_digest = marker(&dir)?.digest;
+        let destination = dir.join("shared/main/saves");
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .symlinks
+            .insert("saves".into(), destination.clone());
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(marker(&dir)?.digest, initial_digest);
+        assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
+        fs::write(destination.join("world"), "data")?;
+        let next = dir.join("shared/modded/saves");
+        let instance = config.instances.get_mut("fabric").unwrap();
+        instance.symlinks.insert("saves".into(), next.clone());
+        instance.name = "Renamed".into();
+        run(&config, &dir, cli, curl)?;
+        assert_ne!(marker(&dir)?.digest, initial_digest);
+        assert_eq!(marker(&dir)?.symlinks["saves"], next);
+        assert_eq!(fs::read_link(dir.join("instances/id-1/saves"))?, next);
+        config.instances.get_mut("fabric").unwrap().symlinks.clear();
+        run(&config, &dir, cli, curl)?;
+        assert!(marker(&dir)?.symlinks.is_empty());
+        assert!(fs::symlink_metadata(dir.join("instances/id-1/saves")).is_err());
+        assert_eq!(fs::read_to_string(destination.join("world"))?, "data");
+        assert!(next.is_dir());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn instance_removal_keeps_shared_storage_with_and_without_pruning() -> Result<()> {
+        for prune in [false, true] {
+            let dir = setup()?;
+            let cli = dir.join("cli");
+            let curl = dir.join("curl");
+            let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+            let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+            let mut config = config("Fabric Nix", prune);
+            let destination = dir.join("shared/saves");
+            config
+                .instances
+                .get_mut("fabric")
+                .unwrap()
+                .symlinks
+                .insert("saves".into(), destination.clone());
+            run(&config, &dir, cli, curl)?;
+            fs::write(destination.join("world"), "data")?;
+            config.instances.clear();
+            run(&config, &dir, cli, curl)?;
+            assert_eq!(fs::read_to_string(destination.join("world"))?, "data");
+            assert_eq!(dir.join("instances/id-1").exists(), !prune);
+            assert!(fs::symlink_metadata(dir.join("instances/id-1/saves")).is_err());
+            fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn validates_link_destinations_and_managed_path_conflicts() -> Result<()> {
+        let mut instance = instance("Fabric Nix");
+        for name in [
+            "",
+            "/absolute",
+            "../outside",
+            "nested//saves",
+            "saves/",
+            "options.txt",
+            ".nixrinth.json",
+        ] {
+            instance.symlinks = BTreeMap::from([(name.into(), PathBuf::from("/storage"))]);
+            assert!(validate(&instance).is_err(), "accepted {name:?}");
+        }
+        instance.symlinks = BTreeMap::from([("saves".into(), PathBuf::from("relative"))]);
+        assert!(validate(&instance).is_err());
+        instance.symlinks = BTreeMap::from([
+            ("saves".into(), PathBuf::from("/storage")),
+            ("saves/nested".into(), PathBuf::from("/other")),
+        ]);
+        assert!(validate(&instance).is_err());
+        instance.symlinks.remove("saves/nested");
+        assert!(validate(&instance).is_ok());
+        Ok(())
     }
 
     #[test]

@@ -24,6 +24,10 @@ let
                 default = [ ];
               };
               home = lib.mkOption { type = lib.types.attrs; };
+              xdg.stateHome = lib.mkOption {
+                type = lib.types.str;
+                default = "/home/test/.local/state";
+              };
               systemd = lib.mkOption { type = lib.types.attrs; };
             };
             config.programs.nixrinth = {
