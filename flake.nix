@@ -59,7 +59,6 @@
           {
             imports = [
               ./nix/home-manager.nix
-              xaero-sync.homeManagerModules.default
             ];
             programs.nixrinth =
               let
@@ -68,6 +67,8 @@
               {
                 package = lib.mkDefault self.packages.${system}.default;
                 cliPackage = lib.mkDefault self.packages.${system}.modrinth-cli;
+                integrations.xaeroMinimap.sync.package = lib.mkDefault self.packages.${system}.xaero-sync;
+                integrations.xaeroWorldMap.sync.package = lib.mkDefault self.packages.${system}.xaero-sync;
               };
           };
       };
