@@ -440,7 +440,7 @@ let
       left // right;
 in
 {
-  inherit settings bindings;
+  inherit settings bindings inputType;
   optionsType = types.submodule (moduleFor settings);
   keybindingsType = types.submodule {
     imports = [
@@ -464,6 +464,7 @@ in
         instance.keybindings._serialized
         instance.extraOptions
         extraBindings
+        (instance._integrationOptions or { })
       ];
       invalid = lib.filter (
         key:
