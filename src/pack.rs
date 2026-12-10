@@ -141,6 +141,7 @@ mod tests {
         ];
         fs::write(&icon, icon_bytes)?;
         let mut instance = Instance {
+            path: None,
             name: "Fabric Nix".into(),
             icon: Some(icon.clone()),
             game_version: "26.3".into(),

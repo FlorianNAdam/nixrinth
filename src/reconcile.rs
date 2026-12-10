@@ -197,6 +197,19 @@ fn reconcile_instance(
     cli: &str,
     curl: &str,
 ) -> Result<()> {
+    if let (Some(expected), Some((entry, _))) = (&instance.path, existing) {
+        let actual = entry
+            .path
+            .as_ref()
+            .ok_or("CLI did not return an instance path")?;
+        let expected = fs::canonicalize(expected).unwrap_or_else(|_| expected.clone());
+        if fs::canonicalize(actual)? != expected {
+            return Err(format!(
+                "instance {key} is at {}, expected {}; changing an existing instance directory is not supported",
+                actual.display(), expected.display()
+            ).into());
+        }
+    }
     let digest = instance_digest(instance)?;
     let path = if existing.is_some_and(|(_, marker)| marker.digest == digest) {
         existing.and_then(|(entry, _)| entry.path.clone())
@@ -222,17 +235,23 @@ fn reconcile_instance(
             )?
         } else {
             println!("Creating instance {key}");
-            cli_call(
-                cli,
-                &[
-                    "instances",
-                    "create",
-                    "--pack",
-                    &file.to_string_lossy(),
-                    "--name",
-                    &instance.name,
-                ],
-            )?
+            let mut args = vec![
+                "instances",
+                "create",
+                "--pack",
+                file.to_str().ok_or("non-UTF8 pack path")?,
+                "--name",
+                &instance.name,
+            ];
+            if let Some(path) = &instance.path {
+                args.extend([
+                    "--path",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or("invalid instance path")?,
+                ]);
+            }
+            cli_call(cli, &args)?
         };
         response["instanceId"]
             .as_str()
@@ -242,6 +261,13 @@ fn reconcile_instance(
             .map(PathBuf::from)
             .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
             .ok_or("CLI did not return an instance path")?;
+        if let Some(expected) = &instance.path {
+            if fs::canonicalize(&path)? != fs::canonicalize(expected)? {
+                return Err(
+                    format!("CLI returned unexpected instance path: {}", path.display()).into(),
+                );
+            }
+        }
         save_marker(
             &path,
             &Marker {
@@ -429,6 +455,7 @@ mod tests {
     fn instance(name: &str) -> Instance {
         Instance {
             name: name.into(),
+            path: None,
             icon: None,
             game_version: "26.3".into(),
             loader: "fabric".into(),
@@ -462,6 +489,30 @@ mod tests {
         Ok(serde_json::from_slice(&fs::read(
             dir.join("instances/id-1").join(MARKER),
         )?)?)
+    }
+
+    #[test]
+    fn uses_declared_path_without_a_runtime_registry_and_rejects_path_changes() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let mut config = config("Fabric Nix", false);
+        config.instances.get_mut("fabric").unwrap().path = Some(dir.join("instances/id-1"));
+        run(&config, &dir, cli, curl)?;
+        assert!(fs::read_to_string(dir.join("calls"))?.contains("--path id-1"));
+        assert!(!dir.join("instances.json").exists());
+        let digest = marker(&dir)?.digest;
+        let wrong_path = dir.join("other");
+        fs::create_dir(&wrong_path)?;
+        config.instances.get_mut("fabric").unwrap().path = Some(wrong_path);
+        config.instances.get_mut("fabric").unwrap().name = "Changed".into();
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(marker(&dir)?.digest, digest);
+        assert!(!fs::read_to_string(dir.join("calls"))?.contains("instances update"));
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

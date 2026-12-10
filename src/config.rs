@@ -21,6 +21,8 @@ pub(crate) struct Config {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Instance {
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<PathBuf>,
     #[serde(default)]
     pub(crate) icon: Option<PathBuf>,
     pub(crate) game_version: String,
@@ -96,6 +98,23 @@ pub(crate) fn safe_path(name: &str) -> Result<()> {
 }
 
 pub(crate) fn validate(instance: &Instance) -> Result<()> {
+    if let Some(path) = &instance.path {
+        let directory = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid instance path")?;
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+            || directory.ends_with(['.', ' '])
+            || directory
+                .chars()
+                .any(|c| c.is_control() || "/\\?*:'\"|<>!".contains(c))
+        {
+            return Err("invalid instance path".into());
+        }
+    }
     if instance.name.is_empty()
         || instance.game_version.is_empty()
         || !matches!(

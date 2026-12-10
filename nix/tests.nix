@@ -55,6 +55,10 @@ let
               type = lib.types.str;
               default = "/home/test/.local/state";
             };
+            xdg.dataHome = lib.mkOption {
+              type = lib.types.str;
+              default = "/home/test/.local/share";
+            };
             systemd = lib.mkOption { type = lib.types.attrs; };
           };
           config.programs.nixrinth = {
@@ -156,6 +160,25 @@ let
           }
         ).systemd
         true;
+    declarativePaths =
+      valid.programs.nixrinth.instancePaths.fabric
+      == "/home/test/.local/share/ModrinthApp/profiles/fabric";
+    customDirectory =
+      (evaluate { directory = "Fabric 26.3 - Nix"; }).programs.nixrinth.instancePaths.fabric
+      == "/home/test/.local/share/ModrinthApp/profiles/Fabric 26.3 - Nix";
+    invalidDirectories = lib.all (directory: !assertionsPass { inherit directory; }) [
+      ""
+      "."
+      ".."
+      "../outside"
+      "/absolute"
+      "nested/path"
+      "a\\b"
+      "name."
+      "name "
+      "a:b"
+      "a\nb"
+    ];
     relativeSharedRoot =
       !(lib.all (item: item.assertion)
         (evaluateWithSettings {

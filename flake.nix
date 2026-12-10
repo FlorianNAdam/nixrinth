@@ -9,8 +9,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    modrinth-sync = {
-      url = "github:FlorianNAdam/modrinth-sync";
+    xaero-sync = {
+      url = "github:FlorianNAdam/xaero-sync";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -20,7 +20,7 @@
       self,
       nixpkgs,
       modrinth-cli,
-      modrinth-sync,
+      xaero-sync,
     }:
     let
       systems = [
@@ -32,7 +32,7 @@
     {
       packages = forSystems (pkgs: {
         modrinth-cli = modrinth-cli.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        modrinth-sync = modrinth-sync.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        xaero-sync = xaero-sync.packages.${pkgs.stdenv.hostPlatform.system}.default;
         default = pkgs.rustPlatform.buildRustPackage {
           pname = "nixrinth";
           version = "0.1.0";
@@ -74,7 +74,7 @@
               cliPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.modrinth-cli;
             };
           };
-        sync = modrinth-sync.homeManagerModules.default;
+        sync = xaero-sync.homeManagerModules.default;
       };
     };
 }

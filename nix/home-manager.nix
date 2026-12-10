@@ -81,8 +81,19 @@ let
     )
   );
   instanceType = lib.types.submodule (
-    { name, ... }: {
+    { name, config, ... }: {
       options = {
+        directory = lib.mkOption {
+          type = lib.types.str;
+          default = name;
+          description = "Exact directory name below instancesDirectory. Defaults to the declaration key, independently of the display name. For existing instances, set this to their current folder name; directories are never moved automatically.";
+        };
+        path = lib.mkOption {
+          type = lib.types.str;
+          readOnly = true;
+          default = "${cfg.instancesDirectory}/${config.directory}";
+          description = "Absolute instance-root path derived from instancesDirectory and directory.";
+        };
         name = lib.mkOption {
           type = lib.types.str;
           default = name;
@@ -221,7 +232,12 @@ let
     builtins.toJSON {
       inherit (cfg) prune settings;
       instances = lib.mapAttrs (_: instance: {
-        inherit (instance) name loader config;
+        inherit (instance)
+          name
+          path
+          loader
+          config
+          ;
         icon = if instance.icon == null then null else toString instance.icon;
         game_version = instance.gameVersion;
         loader_version = instance.loaderVersion;
@@ -267,6 +283,17 @@ in
       default = { };
       description = "Managed instances; removing a declaration does not delete the launcher instance unless prune is enabled.";
     };
+    instancesDirectory = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.xdg.dataHome}/ModrinthApp/profiles";
+      description = "Absolute Modrinth profiles directory. Must match the launcher's storage location.";
+    };
+    instancePaths = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      readOnly = true;
+      default = lib.mapAttrs (_: instance: instance.path) cfg.instances;
+      description = "Nix-generated mapping of declaration keys to instance paths, suitable for services.xaero-sync.instances.";
+    };
     sharedDirectory = lib.mkOption {
       type = lib.types.str;
       default = "${config.xdg.stateHome}/nixrinth/shared";
@@ -287,6 +314,16 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = lib.hasPrefix "/" cfg.instancesDirectory;
+        message = "programs.nixrinth.instancesDirectory must be absolute";
+      }
+      {
+        assertion =
+          lib.length (lib.unique (builtins.attrValues cfg.instancePaths))
+          == lib.length (builtins.attrNames cfg.instances);
+        message = "programs.nixrinth instances must use distinct directories";
+      }
+      {
         assertion = lib.hasPrefix "/" cfg.sharedDirectory;
         message = "programs.nixrinth.sharedDirectory must be absolute";
       }
@@ -295,6 +332,15 @@ in
       lib.mapAttrsToList (
         key: instance:
         [
+          {
+            assertion =
+              relativePath instance.directory
+              && !(lib.hasInfix "/" instance.directory)
+              && !(lib.hasSuffix "." instance.directory)
+              && !(lib.hasSuffix " " instance.directory)
+              && builtins.match ".*[\\\\?*:'\"|<>!\n\r\t].*" instance.directory == null;
+            message = "programs.nixrinth.instances.${key}.directory must be a single directory name without reserved characters or trailing dots/spaces";
+          }
           {
             assertion = (instance.loader == "vanilla") == (instance.loaderVersion == null);
             message = "programs.nixrinth.instances.${key}: a non-vanilla loader requires loaderVersion; vanilla must omit it";

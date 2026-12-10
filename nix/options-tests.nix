@@ -28,6 +28,10 @@ let
                 type = lib.types.str;
                 default = "/home/test/.local/state";
               };
+              xdg.dataHome = lib.mkOption {
+                type = lib.types.str;
+                default = "/home/test/.local/share";
+              };
               systemd = lib.mkOption { type = lib.types.attrs; };
             };
             config.programs.nixrinth = {

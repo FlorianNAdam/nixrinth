@@ -276,6 +276,7 @@ mod tests {
         symlink(fixture, &curl)?;
         let instance = Instance {
             name: "Fabric".into(),
+            path: None,
             icon: None,
             game_version: "26.3".into(),
             loader: "fabric".into(),
