@@ -1,6 +1,6 @@
 # Run with: nix eval --offline --impure --json --file nix/integrations/xaero-world-map-tests.nix
 let
-  inherit (import ./xaero-test-lib.nix)
+  inherit (import ./test-lib.nix)
     lib
     check
     rejects

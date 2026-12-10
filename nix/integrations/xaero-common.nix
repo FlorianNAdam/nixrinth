@@ -2,77 +2,19 @@
 { lib }:
 let
   inherit (lib) types;
-  minecraft = import ../minecraft-options.nix { inherit lib; };
+  inherit (import ./lib.nix { inherit lib; })
+    entry
+    boolean
+    binding
+    declaredType
+    merge
+    ;
   scalar = types.oneOf [
     types.bool
     types.int
     types.float
     types.str
   ];
-  entry = path: key: type: description: {
-    inherit
-      path
-      key
-      type
-      description
-      ;
-    encode = lib.id;
-  };
-  boolean =
-    path: key: description:
-    entry path key types.bool description;
-  binding = name: key: {
-    path = [ name ];
-    key = "key_${key}";
-    type = minecraft.inputType;
-    description = "Input for ${key}. Use a full key.keyboard.* or key.mouse.* identifier; null unbinds it.";
-    encode = value: if value == null then "key.keyboard.unknown" else value;
-  };
-  declaredType =
-    entries:
-    types.submodule (
-      { config, options, ... }: {
-        options =
-          lib.foldl' lib.recursiveUpdate
-            {
-              _serialized = lib.mkOption {
-                type = types.attrsOf scalar;
-                internal = true;
-                readOnly = true;
-                description = "Explicitly declared values encoded for the reconciler.";
-              };
-            }
-            (
-              map (
-                item:
-                lib.setAttrByPath item.path (
-                  lib.mkOption {
-                    inherit (item) type;
-                    description = "${item.description} Omit to leave unmanaged.";
-                    defaultText = lib.literalExpression "unmanaged";
-                  }
-                )
-              ) entries
-            );
-        config._serialized = builtins.listToAttrs (
-          lib.concatMap (
-            item:
-            lib.optional (lib.getAttrFromPath item.path options).isDefined (
-              lib.nameValuePair item.key (item.encode (lib.getAttrFromPath item.path config))
-            )
-          ) entries
-        );
-      }
-    );
-  merge =
-    context: left: right:
-    let
-      duplicates = builtins.attrNames (builtins.intersectAttrs left right);
-    in
-    if duplicates != [ ] then
-      throw "nixrinth: duplicate ${context} keys: ${lib.concatStringsSep ", " duplicates}"
-    else
-      left // right;
   identifier = name: name != "" && name != "." && name != ".." && !(lib.hasInfix "/" name);
   absolute =
     path:

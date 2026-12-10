@@ -7,6 +7,7 @@
 let
   cfg = config.programs.nixrinth;
   minecraft = import ./minecraft-options.nix { inherit lib; };
+  integrationLib = import ./integrations/lib.nix { inherit lib; };
   resolvedConfig =
     instance:
     lib.foldlAttrs (
@@ -16,18 +17,17 @@ let
           acc.${path} or {
             format = generated.format;
             settings = { };
+            initialSettings = { };
           };
-        duplicates = builtins.attrNames (builtins.intersectAttrs existing.settings generated.settings);
       in
       if existing.format != generated.format then
         throw "nixrinth: integration config ${path} requires format ${generated.format}"
-      else if duplicates != [ ] then
-        throw "nixrinth: duplicate config/${path} keys: ${lib.concatStringsSep ", " duplicates}"
       else
         acc
         // {
           ${path} = generated // {
-            settings = existing.settings // generated.settings;
+            settings = integrationLib.merge "config/${path}" existing.settings generated.settings;
+            initialSettings = lib.recursiveUpdate generated.initialSettings existing.initialSettings;
           };
         }
     ) instance.config instance._integrationConfig;
@@ -77,6 +77,11 @@ let
           );
           default = { };
           description = "Freeform values to enforce. Objects/tables merge recursively; arrays replace whole values. Properties keys are flat. Removing a declaration leaves its existing value alone.";
+        };
+        initialSettings = lib.mkOption {
+          type = lib.types.attrsOf ((pkgs.formats.json { }).type);
+          default = { };
+          description = "JSON values used only when creating a missing file, before applying settings. Existing files are never seeded again. Only supported for JSON.";
         };
       };
     }
@@ -273,7 +278,15 @@ let
           path
           loader
           ;
-        config = resolvedConfig instance;
+        config = lib.mapAttrs (
+          _: file:
+          {
+            inherit (file) format settings;
+          }
+          // lib.optionalAttrs (file.initialSettings != { }) {
+            initial_settings = file.initialSettings;
+          }
+        ) (resolvedConfig instance);
         icon = if instance.icon == null then null else toString instance.icon;
         game_version = instance.gameVersion;
         loader_version = instance.loaderVersion;
@@ -417,19 +430,20 @@ in
             && !(lib.any (other: overlaps path other) protected);
           message = "programs.nixrinth.instances.${key}: link ${path} must be relative, have an absolute destination, and not overlap other links or managed files";
         }) (resolvedLinks instance)
-        ++ lib.mapAttrsToList (path: _: {
+        ++ lib.mapAttrsToList (path: file: {
           assertion =
             let
               parts = lib.splitString "/" path;
               target = "config/${path}";
               overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
             in
-            lib.all (part: part != "" && part != "." && part != "..") parts
+            (file.format == "json" || file.initialSettings == { })
+            && lib.all (part: part != "" && part != "." && part != "..") parts
             && !(lib.any (other: overlaps target other) (builtins.attrNames instance.files))
             && !(lib.any (other: other != path && overlaps path other) (
               builtins.attrNames (resolvedConfig instance)
             ));
-          message = "programs.nixrinth.instances.${key}.config.${path}: paths must be relative to config/, without empty, . or .. components, and must not overlap other config declarations or files overrides";
+          message = "programs.nixrinth.instances.${key}.config.${path}: paths must be relative to config/, without empty, . or .. components, and must not overlap other config declarations or files overrides; initialSettings requires JSON";
         }) (resolvedConfig instance)
         ++ lib.concatLists (
           lib.mapAttrsToList

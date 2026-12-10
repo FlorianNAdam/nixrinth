@@ -1,4 +1,4 @@
-# Evaluation fixture for the two mod APIs and their private sync jobs.
+# Evaluation fixture for mod integrations and their generated manifests.
 let
   flake = builtins.getFlake "git+file://${toString ../..}";
   pkgs = import flake.inputs.nixpkgs { system = builtins.currentSystem; };
@@ -86,7 +86,7 @@ in
   finish =
     tests:
     assert lib.assertMsg (lib.all lib.id (builtins.attrValues tests))
-      "Failed Xaero tests: ${
+      "Failed integration tests: ${
         lib.concatStringsSep ", " (builtins.attrNames (lib.filterAttrs (_: passed: !passed) tests))
       }";
     tests;
