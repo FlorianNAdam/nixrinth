@@ -13,6 +13,8 @@ pub(crate) struct ConfigFile {
     pub(crate) format: Format,
     #[serde(default)]
     pub(crate) settings: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(crate) initial_settings: Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -53,10 +55,16 @@ pub(crate) fn validate(
         match file.format {
             Format::Json => {}
             Format::Toml => {
+                if !file.initial_settings.is_empty() {
+                    return Err(format!("config/{name}: initial settings require JSON").into());
+                }
                 toml_value(&Value::Object(file.settings.clone()))
                     .map_err(|error| format!("config/{name}: {error}"))?;
             }
             Format::Properties => {
+                if !file.initial_settings.is_empty() {
+                    return Err(format!("config/{name}: initial settings require JSON").into());
+                }
                 for value in file.settings.values() {
                     property_text(value).map_err(|error| format!("config/{name}: {error}"))?;
                 }
@@ -69,7 +77,7 @@ pub(crate) fn validate(
 pub(crate) fn patch(instance_dir: &Path, files: &BTreeMap<String, ConfigFile>) -> Result<()> {
     let mut failures = Vec::new();
     for (name, file) in files {
-        if file.settings.is_empty() {
+        if file.settings.is_empty() && file.initial_settings.is_empty() {
             continue;
         }
         if let Err(error) = patch_file(&instance_dir.join("config").join(name), file) {
@@ -93,7 +101,7 @@ fn patch_file(path: &Path, file: &ConfigFile) -> Result<()> {
         Format::Json => {
             let mut value = match &current {
                 Some(bytes) => serde_json::from_slice::<Value>(bytes)?,
-                None => Value::Object(Map::new()),
+                None => Value::Object(file.initial_settings.clone()),
             };
             if !value.is_object() {
                 return Err("existing JSON config must contain an object".into());
@@ -343,6 +351,7 @@ mod tests {
         ConfigFile {
             format,
             settings: settings.as_object().unwrap().clone(),
+            initial_settings: Map::new(),
         }
     }
 
@@ -370,6 +379,56 @@ mod tests {
         patch_file(&path, &file)?;
         assert_eq!(fs::read_to_string(&path)?, compact);
         assert_eq!(fs::metadata(&path)?.modified()?, modified);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn json_initial_settings_seed_missing_files_without_managing_them_later() -> Result<()> {
+        let dir = setup()?;
+        let path = dir.join("config/clicker.json");
+        let mut file = declaration(Format::Json, json!({"hudConfig": {"enabled": true}}));
+        file.initial_settings = json!({
+            "leftClick": {"active": false, "cpt": 0},
+            "hudConfig": {"enabled": false, "location": "top-left"}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        patch_file(&path, &file)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path)?)?,
+            json!({
+                "leftClick": {"active": false, "cpt": 0},
+                "hudConfig": {"enabled": true, "location": "top-left"}
+            })
+        );
+        fs::write(
+            &path,
+            r#"{"leftClick":{"active":true,"cpt":5},"hudConfig":{"enabled":false,"location":"bottom-right"}}"#,
+        )?;
+        patch_file(&path, &file)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path)?)?,
+            json!({
+                "leftClick": {"active": true, "cpt": 5},
+                "hudConfig": {"enabled": true, "location": "bottom-right"}
+            })
+        );
+        // Initial settings do not refill values removed from an existing file.
+        fs::write(&path, r#"{"hudConfig":{"enabled":true}}"#)?;
+        patch_file(&path, &file)?;
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            r#"{"hudConfig":{"enabled":true}}"#
+        );
+        fs::write(&path, "invalid JSON")?;
+        assert!(patch_file(&path, &file).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "invalid JSON");
+        file.settings.clear();
+        let files = BTreeMap::from([("new.json".into(), file)]);
+        patch(&dir, &files)?;
+        assert!(dir.join("config/new.json").is_file());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

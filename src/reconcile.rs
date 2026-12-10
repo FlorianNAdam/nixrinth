@@ -727,6 +727,7 @@ mod tests {
         let mut config = config("Fabric Nix", false);
         let declaration = |value| crate::config_files::ConfigFile {
             format: crate::config_files::Format::Json,
+            initial_settings: serde_json::Map::new(),
             settings: serde_json::from_value(serde_json::json!({"general": {"enabled": value}}))
                 .unwrap(),
         };
