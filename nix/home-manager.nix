@@ -254,7 +254,7 @@ in
     };
     cliPackage = lib.mkOption {
       type = lib.types.package;
-      description = "Package providing modrinth-cli (from modrinth-test).";
+      description = "Package providing modrinth-cli.";
     };
     instances = lib.mkOption {
       type = lib.types.attrsOf instanceType;
@@ -356,7 +356,10 @@ in
       ) cfg.instances
     );
 
-    home.packages = [ cfg.package ];
+    home.packages = [
+      cfg.package
+      cfg.cliPackage
+    ];
 
     systemd.user.services.nixrinth = {
       Unit.Description = "Reconcile Modrinth instances and settings";
