@@ -60,6 +60,10 @@ let
               default = "/home/test/.local/share";
             };
             systemd = lib.mkOption { type = lib.types.attrs; };
+            services = lib.mkOption {
+              type = lib.types.attrs;
+              default = { };
+            };
           };
           config.programs.nixrinth = {
             enable = true;

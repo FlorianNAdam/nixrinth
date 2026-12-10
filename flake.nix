@@ -3,12 +3,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
+    flake-utils.url = "github:numtide/flake-utils";
     modrinth-cli = {
       url = "github:FlorianNAdam/modrinth-cli";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-
     xaero-sync = {
       url = "github:FlorianNAdam/xaero-sync";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -19,62 +18,58 @@
     {
       self,
       nixpkgs,
+      flake-utils,
       modrinth-cli,
       xaero-sync,
     }:
-    let
-      systems = [
+    flake-utils.lib.eachSystem
+      [
         "x86_64-linux"
         "aarch64-linux"
-      ];
-      forSystems = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; }));
-    in
-    {
-      packages = forSystems (pkgs: {
-        modrinth-cli = modrinth-cli.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        xaero-sync = xaero-sync.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        default = pkgs.rustPlatform.buildRustPackage {
-          pname = "nixrinth";
-          version = "0.1.0";
-          src = pkgs.lib.cleanSourceWith {
-            src = ./.;
-            filter =
-              path: type:
-              !(
-                type == "directory"
-                && builtins.elem (baseNameOf path) [
-                  ".git"
-                  ".direnv"
-                  "target"
-                  "result"
-                ]
-              );
+      ]
+      (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        {
+          packages = {
+            modrinth-cli = modrinth-cli.packages.${system}.default;
+            xaero-sync = xaero-sync.packages.${system}.default;
+            nixrinth = pkgs.callPackage ./nix/package.nix { };
+            default = self.packages.${system}.nixrinth;
           };
-          cargoLock.lockFile = ./Cargo.lock;
-        };
-      });
-
-      devShells = forSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.rustfmt
-          ];
-        };
-      });
-
+          devShells.default = pkgs.mkShell {
+            packages = [
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.rustfmt
+            ];
+          };
+        }
+      )
+    // {
       homeManagerModules = {
         default =
-          { pkgs, lib, ... }:
           {
-            imports = [ ./nix/home-manager.nix ];
-            programs.nixrinth = {
-              package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-              cliPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.modrinth-cli;
-            };
+            pkgs,
+            lib,
+            ...
+          }:
+          {
+            imports = [
+              ./nix/home-manager.nix
+              xaero-sync.homeManagerModules.default
+            ];
+            programs.nixrinth =
+              let
+                system = pkgs.stdenv.hostPlatform.system;
+              in
+              {
+                package = lib.mkDefault self.packages.${system}.default;
+                cliPackage = lib.mkDefault self.packages.${system}.modrinth-cli;
+              };
           };
-        sync = xaero-sync.homeManagerModules.default;
       };
     };
 }
