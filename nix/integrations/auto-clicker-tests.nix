@@ -8,6 +8,36 @@ let
     ;
   file = "auto-clicker-fabric.json";
   settingsAt = m: m.instances.test.config.${file}.settings;
+  actions = [
+    "leftClick"
+    "rightClick"
+    "jump"
+  ];
+  behaviorBooleans =
+    lib.concatMap (action: [
+      [
+        action
+        "enable"
+      ]
+      [
+        action
+        "spamming"
+      ]
+    ]) actions
+    ++ [
+      [
+        "leftClick"
+        "respectCooldown"
+      ]
+      [
+        "leftClick"
+        "respectShield"
+      ]
+      [
+        "leftClick"
+        "mobMode"
+      ]
+    ];
   initialized =
     m:
     let
@@ -122,6 +152,290 @@ finish {
         "bottom-left"
         "bottom-right"
       ];
+  completePersistedSchema = check {
+    instances.test.integrations.autoClicker = {
+      enable = true;
+      settings = {
+        leftClick = {
+          enable = true;
+          spamming = false;
+          intervalTicks = 0;
+          respectCooldown = true;
+          respectShield = false;
+          mobMode = true;
+        };
+        rightClick = {
+          enable = false;
+          spamming = true;
+          intervalTicks = 11;
+        };
+        jump = {
+          enable = true;
+          spamming = false;
+          intervalTicks = 4;
+        };
+        hud = {
+          enable = false;
+          location = "bottom-right";
+        };
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        leftClick = {
+          active = true;
+          spamming = false;
+          cpt = 0;
+          respectCooldown = true;
+          respectShield = false;
+          mobMode = true;
+        };
+        rightClick = {
+          active = false;
+          spamming = true;
+          cpt = 11;
+        };
+        jump = {
+          active = true;
+          spamming = false;
+          cpt = 4;
+        };
+        hudConfig = {
+          enabled = false;
+          location = "bottom-right";
+        };
+      }
+      && initialized m
+      && m.instances.test.options == { };
+  };
+  actionEnableStaysPartial = lib.all (
+    action:
+    lib.all
+      (
+        value:
+        check {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            settings.${action}.enable = value;
+          };
+          checkManifest = m: settingsAt m == { ${action}.active = value; } && initialized m;
+        }
+      )
+      [
+        true
+        false
+      ]
+  ) actions;
+  spammingStaysPartial = lib.all (
+    action:
+    lib.all
+      (
+        value:
+        check {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            settings.${action}.spamming = value;
+          };
+          checkManifest = m: settingsAt m == { ${action}.spamming = value; };
+        }
+      )
+      [
+        true
+        false
+      ]
+  ) actions;
+  leftClickFlagsStayIndependent =
+    lib.all
+      (
+        flag:
+        lib.all
+          (
+            value:
+            check {
+              instances.test.integrations.autoClicker = {
+                enable = true;
+                settings.leftClick.${flag} = value;
+              };
+              checkManifest = m: settingsAt m == { leftClick.${flag} = value; };
+            }
+          )
+          [
+            true
+            false
+          ]
+      )
+      [
+        "respectCooldown"
+        "respectShield"
+        "mobMode"
+      ];
+  nonnegativeJavaIntIntervals = lib.all (
+    action:
+    lib.all
+      (
+        value:
+        check {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            settings.${action}.intervalTicks = value;
+          };
+          checkManifest = m: settingsAt m == { ${action}.cpt = value; };
+        }
+      )
+      [
+        0
+        1
+        10
+        11
+        2147483647
+      ]
+  ) actions;
+  invalidIntervalsRejected = lib.all (
+    action:
+    lib.all
+      (
+        value:
+        rejects {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            settings.${action}.intervalTicks = value;
+          };
+        }
+      )
+      [
+        (-1)
+        (-2147483648)
+        2147483648
+        1.5
+        "4"
+        true
+        null
+      ]
+  ) actions;
+  invalidBehaviorBooleansRejected = lib.all (
+    path:
+    lib.all
+      (
+        value:
+        rejects {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            settings = lib.setAttrByPath path value;
+          };
+        }
+      )
+      [
+        "true"
+        1
+        null
+      ]
+  ) behaviorBooleans;
+  leftOnlyFlagsRejectedOnOtherActions =
+    lib.all
+      (
+        action:
+        lib.all
+          (
+            flag:
+            rejects {
+              instances.test.integrations.autoClicker = {
+                enable = true;
+                settings.${action}.${flag} = true;
+              };
+            }
+          )
+          [
+            "respectCooldown"
+            "respectShield"
+            "mobMode"
+          ]
+      )
+      [
+        "rightClick"
+        "jump"
+      ];
+  rawBehaviorNamesAreNotTypedOptions =
+    lib.all
+      (
+        settings:
+        rejects {
+          instances.test.integrations.autoClicker = {
+            enable = true;
+            inherit settings;
+          };
+        }
+      )
+      [
+        { leftClick.active = true; }
+        { rightClick.cpt = 4; }
+      ];
+  renamedBehaviorCollisionsRejected = rejects {
+    instances.test.integrations.autoClicker = {
+      enable = true;
+      settings.leftClick.enable = true;
+      extraSettings.leftClick.active = true;
+    };
+  };
+  intervalCollisionsRejected = rejects {
+    instances.test = {
+      integrations.autoClicker = {
+        enable = true;
+        settings.jump.intervalTicks = 4;
+      };
+      config.${file} = {
+        format = "json";
+        settings.jump.cpt = 4;
+      };
+    };
+  };
+  unrelatedBehaviorLeavesCanUseRawConfig = check {
+    instances.test = {
+      integrations.autoClicker = {
+        enable = true;
+        settings.leftClick.respectCooldown = true;
+        extraSettings.leftClick.cpt = 11;
+      };
+      config.${file} = {
+        format = "json";
+        settings.leftClick.spamming = false;
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        leftClick = {
+          respectCooldown = true;
+          cpt = 11;
+          spamming = false;
+        };
+      };
+  };
+  behaviorSupportsModulePriorities = check {
+    instances.test.integrations.autoClicker = {
+      enable = true;
+      settings.leftClick = {
+        enable = lib.mkDefault true;
+        intervalTicks = lib.mkDefault 0;
+      };
+    };
+    modules = [
+      {
+        programs.nixrinth.instances.test.integrations.autoClicker.settings.leftClick = {
+          enable = lib.mkForce false;
+          intervalTicks = lib.mkForce 20;
+        };
+      }
+    ];
+    checkManifest =
+      m:
+      settingsAt m == {
+        leftClick = {
+          active = false;
+          cpt = 20;
+        };
+      };
+  };
   partialSettingsStayPartial = check {
     instances.test.integrations.autoClicker = {
       enable = true;
