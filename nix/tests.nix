@@ -31,13 +31,14 @@ let
       };
     };
   };
-  evaluate =
-    instance:
+  evaluateWithSettings =
+    settings: expectedLinks: instance:
     (lib.evalModules {
       specialArgs.pkgs = pkgs // {
         writeText =
           _: text:
           assert (builtins.fromJSON text).instances.fabric.config == declarations;
+          assert (builtins.fromJSON text).instances.fabric.symlinks == expectedLinks;
           "/nixrinth-manifest";
       };
       modules = [
@@ -49,6 +50,10 @@ let
               default = [ ];
             };
             home = lib.mkOption { type = lib.types.attrs; };
+            xdg.stateHome = lib.mkOption {
+              type = lib.types.str;
+              default = "/home/test/.local/state";
+            };
             systemd = lib.mkOption { type = lib.types.attrs; };
           };
           config.programs.nixrinth = {
@@ -60,10 +65,13 @@ let
               icon = null;
             }
             // instance;
-          };
+          }
+          // settings;
         }
       ];
     }).config;
+  evaluateWithLinks = evaluateWithSettings { };
+  evaluate = evaluateWithLinks { };
   valid = evaluate { config = declarations; };
   assertionsPass = instance: lib.all (item: item.assertion) (evaluate instance).assertions;
   typeChecks =
@@ -72,6 +80,110 @@ let
       builtins.deepSeq (evaluate { inherit config; }).programs.nixrinth.instances.fabric.config true
     )).success;
   tests = {
+    customSharedRoot =
+      builtins.deepSeq
+        (evaluateWithSettings
+          {
+            sharedDirectory = "/storage/minecraft";
+          }
+          {
+            saves = "/storage/minecraft/main/saves";
+          }
+          {
+            config = declarations;
+            sharedDirs.saves = "main";
+          }
+        ).systemd
+        true;
+    relativeSharedRoot =
+      !(lib.all (item: item.assertion)
+        (evaluateWithSettings {
+          sharedDirectory = "relative";
+        } { } { }).assertions
+      );
+    sharedLinksManifest =
+      builtins.deepSeq
+        (evaluateWithLinks
+          {
+            saves = "/home/test/.local/state/nixrinth/shared/main/saves";
+            screenshots = "/home/test/.local/state/nixrinth/shared/default/screenshots";
+            "resourcepacks/shared" = "/storage/packs";
+          }
+          {
+            config = declarations;
+            sharedDirs = {
+              saves = "main";
+              screenshots = "default";
+            };
+            symlinks."resourcepacks/shared" = "/storage/packs";
+          }
+        ).systemd
+        true;
+    invalidLinkPaths =
+      lib.all
+        (
+          path:
+          !assertionsPass {
+            symlinks.${path} = "/storage";
+          }
+        )
+        [
+          ""
+          "/absolute"
+          "../outside"
+          "./saves"
+          "nested//saves"
+          "saves/"
+        ];
+    invalidGroups =
+      lib.all
+        (
+          group:
+          !assertionsPass {
+            sharedDirs.saves = group;
+          }
+        )
+        [
+          ""
+          "."
+          ".."
+          "nested/group"
+          "/absolute"
+        ];
+    relativeDestination = !assertionsPass { symlinks.saves = "relative"; };
+    duplicateLink =
+      !assertionsPass {
+        sharedDirs.saves = "main";
+        symlinks.saves = "/storage";
+      };
+    overlappingLinks =
+      !assertionsPass {
+        sharedDirs.resourcepacks = "main";
+        symlinks."resourcepacks/shared" = "/storage";
+      };
+    linkFileConflict =
+      !assertionsPass {
+        sharedDirs.resourcepacks = "main";
+        files."resourcepacks/pack.zip" = ./home-manager.nix;
+      };
+    linkConfigConflict =
+      !assertionsPass {
+        symlinks.config = "/storage";
+        config."mod.json".format = "json";
+      };
+    linkProtectedPaths =
+      lib.all
+        (
+          path:
+          !assertionsPass {
+            symlinks.${path} = "/storage";
+          }
+        )
+        [
+          "options.txt"
+          ".nixrinth.json"
+          ".nixrinth.json/nested"
+        ];
     manifest = builtins.deepSeq valid.systemd true;
     validPaths = lib.all (item: item.assertion) valid.assertions;
     invalidPaths =

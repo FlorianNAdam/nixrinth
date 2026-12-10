@@ -6,6 +6,7 @@ mod pack;
 mod properties;
 mod reconcile;
 mod settings;
+mod symlinks;
 
 use config::Config;
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
