@@ -31,14 +31,15 @@ let
       };
     };
   };
-  evaluateWithSettings =
-    settings: expectedLinks: instance:
+  evaluateWithManifest =
+    checkManifest: settings: expectedLinks: instance:
     (lib.evalModules {
       specialArgs.pkgs = pkgs // {
         writeText =
           _: text:
           assert (builtins.fromJSON text).instances.fabric.config == declarations;
           assert (builtins.fromJSON text).instances.fabric.symlinks == expectedLinks;
+          assert checkManifest (builtins.fromJSON text).instances.fabric;
           "/nixrinth-manifest";
       };
       modules = [
@@ -70,6 +71,7 @@ let
         }
       ];
     }).config;
+  evaluateWithSettings = evaluateWithManifest (_: true);
   evaluateWithLinks = evaluateWithSettings { };
   evaluate = evaluateWithLinks { };
   valid = evaluate { config = declarations; };
@@ -80,6 +82,62 @@ let
       builtins.deepSeq (evaluate { inherit config; }).programs.nixrinth.instances.fabric.config true
     )).success;
   tests = {
+    versionShorthand =
+      builtins.deepSeq
+        (evaluateWithManifest
+          (
+            instance:
+            instance.mods == {
+              lithium = {
+                project = "lithium";
+                version = "mc26.3-0.26.4-fabric";
+                version_id = null;
+              };
+              sodium = {
+                project = "sodium";
+                version = null;
+                version_id = "pinned";
+              };
+              renamed = {
+                project = "other-project";
+                version = "1.2.3";
+                version_id = null;
+              };
+            }
+            &&
+              instance.shaderpacks == {
+                shader = {
+                  project = "shader";
+                  version = "2.0";
+                  version_id = null;
+                };
+              }
+            &&
+              instance.resourcepacks == {
+                resources = {
+                  project = "resources";
+                  version = "3.0";
+                  version_id = null;
+                };
+              }
+          )
+          { }
+          { }
+          {
+            config = declarations;
+            mods = {
+              lithium = "mc26.3-0.26.4-fabric";
+              sodium.versionId = "pinned";
+              renamed = {
+                project = "other-project";
+                version = "1.2.3";
+              };
+            };
+            shaderpacks.shader = "2.0";
+            resourcepacks.resources = "3.0";
+          }
+        ).systemd
+        true;
     customSharedRoot =
       builtins.deepSeq
         (evaluateWithSettings

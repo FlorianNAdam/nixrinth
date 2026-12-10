@@ -46,26 +46,28 @@ let
       };
     }
   );
-  modType = lib.types.submodule (
-    { name, ... }: {
-      options = {
-        project = lib.mkOption {
-          type = lib.types.str;
-          default = name;
-          description = "Modrinth project slug or ID; defaults to the attribute name.";
+  modType = lib.types.coercedTo lib.types.str (version: { inherit version; }) (
+    lib.types.submodule (
+      { name, ... }: {
+        options = {
+          project = lib.mkOption {
+            type = lib.types.str;
+            default = name;
+            description = "Modrinth project slug or ID; defaults to the attribute name.";
+          };
+          versionId = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "Optional pinned Modrinth version ID for ambiguous version numbers.";
+          };
+          version = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "Optional Modrinth version number, matched among compatible releases.";
+          };
         };
-        versionId = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "Optional pinned Modrinth version ID for ambiguous version numbers.";
-        };
-        version = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "Optional Modrinth version number, matched among compatible releases.";
-        };
-      };
-    }
+      }
+    )
   );
   instanceType = lib.types.submodule (
     { name, ... }: {
@@ -103,17 +105,17 @@ let
         mods = lib.mkOption {
           type = lib.types.attrsOf modType;
           default = { };
-          description = "Top-level Modrinth projects; required dependencies are resolved automatically.";
+          description = "Top-level Modrinth projects; required dependencies are resolved automatically. A string is shorthand for { version = \"...\"; }, with the project defaulting to the attribute name.";
         };
         shaderpacks = lib.mkOption {
           type = lib.types.attrsOf modType;
           default = { };
-          description = "Modrinth shaderpacks installed into shaderpacks/; versions are selected for Iris.";
+          description = "Modrinth shaderpacks installed into shaderpacks/; versions are selected for Iris. A string is shorthand for { version = \"...\"; }.";
         };
         resourcepacks = lib.mkOption {
           type = lib.types.attrsOf modType;
           default = { };
-          description = "Modrinth resourcepacks installed into resourcepacks/.";
+          description = "Modrinth resourcepacks installed into resourcepacks/. A string is shorthand for { version = \"...\"; }.";
         };
         options = lib.mkOption {
           type = minecraft.optionsType;
