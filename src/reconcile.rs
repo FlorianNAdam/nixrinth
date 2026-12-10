@@ -189,6 +189,11 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     Ok(())
 }
 
+fn set_instance_name(cli: &str, id: &str, name: &str) -> Result<()> {
+    cli_call(cli, &["instances", "edit", id, "--name", name])?;
+    Ok(())
+}
+
 fn reconcile_instance(
     key: &str,
     instance: &Instance,
@@ -212,6 +217,11 @@ fn reconcile_instance(
     }
     let digest = instance_digest(instance)?;
     let path = if existing.is_some_and(|(_, marker)| marker.digest == digest) {
+        if let Some((entry, _)) = existing {
+            if entry.name != instance.name {
+                set_instance_name(cli, &entry.id, &instance.name)?;
+            }
+        }
         existing.and_then(|(entry, _)| entry.path.clone())
     } else {
         fs::create_dir_all(cache)?;
@@ -253,7 +263,7 @@ fn reconcile_instance(
             }
             cli_call(cli, &args)?
         };
-        response["instanceId"]
+        let id = response["instanceId"]
             .as_str()
             .ok_or("CLI did not return an instanceId")?;
         let path = response["path"]
@@ -267,6 +277,11 @@ fn reconcile_instance(
                     format!("CLI returned unexpected instance path: {}", path.display()).into(),
                 );
             }
+        }
+        // A pack install renames the instance after the pack title, so reapply
+        // the declared name after every update.
+        if existing.is_some() {
+            set_instance_name(cli, id, &instance.name)?;
         }
         save_marker(
             &path,
@@ -511,6 +526,48 @@ mod tests {
         run(&config, &dir, cli, curl)?;
         assert_eq!(marker(&dir)?.digest, digest);
         assert!(!fs::read_to_string(dir.join("calls"))?.contains("instances update"));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn corrects_drifted_instance_name_without_updating_pack() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let config = config("Fabric Nix", false);
+        run(&config, &dir, cli, curl)?;
+        let digest = marker(&dir)?.digest;
+        fs::write(dir.join("instance-name"), "Nixrinth | Fabric Nix")?;
+        fs::write(dir.join("calls"), "")?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(fs::read_to_string(dir.join("instance-name"))?, "Fabric Nix");
+        assert_eq!(marker(&dir)?.digest, digest);
+        let calls = fs::read_to_string(dir.join("calls"))?;
+        assert!(calls.contains("instances edit id-1 --name Fabric Nix"));
+        assert!(!calls.contains("instances update"));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reapplies_declared_name_after_pack_update_renames_instance() -> Result<()> {
+        let dir = setup()?;
+        let cli = dir.join("cli");
+        let curl = dir.join("curl");
+        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
+        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let mut config = config("Fabric Nix", false);
+        run(&config, &dir, cli, curl)?;
+        config.instances.get_mut("fabric").unwrap().name = "Custom".into();
+        fs::write(dir.join("calls"), "")?;
+        run(&config, &dir, cli, curl)?;
+        assert_eq!(fs::read_to_string(dir.join("instance-name"))?, "Custom");
+        let calls = fs::read_to_string(dir.join("calls"))?;
+        assert!(calls.contains("instances update"));
+        assert!(calls.contains("instances edit id-1 --name Custom"));
         fs::remove_dir_all(dir)?;
         Ok(())
     }
