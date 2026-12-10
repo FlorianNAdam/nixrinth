@@ -407,6 +407,7 @@ fn summarize(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::config::{Instance, ModChoice, OptionValue};
+    use crate::symlinks::Link;
     use std::{
         os::unix::fs::symlink,
         time::{SystemTime, UNIX_EPOCH},
@@ -476,30 +477,42 @@ mod tests {
         run(&config, &dir, cli, curl)?;
         let initial_digest = marker(&dir)?.digest;
         let destination = dir.join("shared/main/saves");
+        let shared_file = dir.join("shared/main/servers.dat");
         config
             .instances
             .get_mut("fabric")
             .unwrap()
             .symlinks
-            .insert("saves".into(), destination.clone());
+            .insert("servers.dat".into(), Link::File(shared_file.clone()));
+        config
+            .instances
+            .get_mut("fabric")
+            .unwrap()
+            .symlinks
+            .insert("saves".into(), Link::Directory(destination.clone()));
         run(&config, &dir, cli, curl)?;
         assert_eq!(marker(&dir)?.digest, initial_digest);
         assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
         fs::write(destination.join("world"), "data")?;
+        fs::write(dir.join("instances/id-1/servers.dat"), "servers")?;
         let next = dir.join("shared/modded/saves");
         let instance = config.instances.get_mut("fabric").unwrap();
-        instance.symlinks.insert("saves".into(), next.clone());
+        instance
+            .symlinks
+            .insert("saves".into(), Link::Directory(next.clone()));
         instance.name = "Renamed".into();
         run(&config, &dir, cli, curl)?;
         assert_ne!(marker(&dir)?.digest, initial_digest);
         assert_eq!(marker(&dir)?.symlinks["saves"], next);
         assert_eq!(fs::read_link(dir.join("instances/id-1/saves"))?, next);
+        assert_eq!(marker(&dir)?.symlinks["servers.dat"], shared_file);
         config.instances.get_mut("fabric").unwrap().symlinks.clear();
         run(&config, &dir, cli, curl)?;
         assert!(marker(&dir)?.symlinks.is_empty());
         assert!(fs::symlink_metadata(dir.join("instances/id-1/saves")).is_err());
         assert_eq!(fs::read_to_string(destination.join("world"))?, "data");
         assert!(next.is_dir());
+        assert_eq!(fs::read_to_string(shared_file)?, "servers");
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -514,19 +527,29 @@ mod tests {
             let curl = curl.to_str().ok_or("non-UTF8 test path")?;
             let mut config = config("Fabric Nix", prune);
             let destination = dir.join("shared/saves");
+            let shared_file = dir.join("shared/servers.dat");
             config
                 .instances
                 .get_mut("fabric")
                 .unwrap()
                 .symlinks
-                .insert("saves".into(), destination.clone());
+                .insert("servers.dat".into(), Link::File(shared_file.clone()));
+            config
+                .instances
+                .get_mut("fabric")
+                .unwrap()
+                .symlinks
+                .insert("saves".into(), Link::Directory(destination.clone()));
             run(&config, &dir, cli, curl)?;
             fs::write(destination.join("world"), "data")?;
+            fs::write(dir.join("instances/id-1/servers.dat"), "servers")?;
             config.instances.clear();
             run(&config, &dir, cli, curl)?;
             assert_eq!(fs::read_to_string(destination.join("world"))?, "data");
+            assert_eq!(fs::read_to_string(shared_file)?, "servers");
             assert_eq!(dir.join("instances/id-1").exists(), !prune);
             assert!(fs::symlink_metadata(dir.join("instances/id-1/saves")).is_err());
+            assert!(fs::symlink_metadata(dir.join("instances/id-1/servers.dat")).is_err());
             fs::remove_dir_all(dir)?;
         }
         Ok(())
@@ -544,14 +567,20 @@ mod tests {
             "options.txt",
             ".nixrinth.json",
         ] {
-            instance.symlinks = BTreeMap::from([(name.into(), PathBuf::from("/storage"))]);
-            assert!(validate(&instance).is_err(), "accepted {name:?}");
+            for link in [
+                Link::Directory(PathBuf::from("/storage")),
+                Link::File(PathBuf::from("/storage")),
+            ] {
+                instance.symlinks = BTreeMap::from([(name.into(), link)]);
+                assert!(validate(&instance).is_err(), "accepted {name:?}");
+            }
         }
-        instance.symlinks = BTreeMap::from([("saves".into(), PathBuf::from("relative"))]);
+        instance.symlinks =
+            BTreeMap::from([("saves".into(), Link::Directory(PathBuf::from("relative")))]);
         assert!(validate(&instance).is_err());
         instance.symlinks = BTreeMap::from([
-            ("saves".into(), PathBuf::from("/storage")),
-            ("saves/nested".into(), PathBuf::from("/other")),
+            ("saves".into(), Link::Directory(PathBuf::from("/storage"))),
+            ("saves/nested".into(), Link::File(PathBuf::from("/other"))),
         ]);
         assert!(validate(&instance).is_err());
         instance.symlinks.remove("saves/nested");

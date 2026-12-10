@@ -37,7 +37,7 @@ pub(crate) struct Instance {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) config: BTreeMap<String, crate::config_files::ConfigFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) symlinks: BTreeMap<String, PathBuf>,
+    pub(crate) symlinks: BTreeMap<String, crate::symlinks::Link>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
