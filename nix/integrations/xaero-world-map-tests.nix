@@ -144,6 +144,46 @@ finish {
           "key_gui.xaero_world_map_server_settings" = "key.keyboard.p";
         };
   };
+  typedSettings = check {
+    instances.test.integrations.xaeroWorldMap = {
+      enable = true;
+      settings = {
+        caveMode.allowedDimensions = [
+          "minecraft:overworld"
+          "minecraft:the_end"
+        ];
+        caveMode.auto = -1;
+        caveMode.defaultType = "full";
+        display.arrowColor = "minimap";
+        display.convertDistancesToKmAt = 10000;
+        display.distancePrecision = 2;
+        display.writingDistance = -1;
+        opacClaims.borderOpacity = 80;
+        rendering.blockColors = "vanilla";
+        rendering.terrainSlopes = "default_3d";
+        teleport.commandFormat = "/tp @s {x} {y} {z}";
+        waypoints.minimumLocalZoom = 1.5;
+        waypoints.scale = 2.0;
+      };
+    };
+    checkManifest =
+      m:
+      m.instances.test.config.${file}.settings == {
+        cave_mode_allowed_dimensions = "[minecraft:overworld,minecraft:the_end]";
+        auto_cave_mode = -1;
+        default_cave_mode_type = 2;
+        arrow_color = -2;
+        convert_map_distances_to_km_at = 10000;
+        map_distance_precision = 2;
+        map_writing_distance = -1;
+        opac_claims_border_opacity = 80;
+        block_colors = 1;
+        terrain_slopes = 2;
+        default_map_teleport_command_format = "/tp @s {x} {y} {z}";
+        minimum_zoom_for_local_waypoints = 1.5;
+        waypoint_scale = 2.0;
+      };
+  };
   invalidValuesRejected =
     lib.all
       (
@@ -159,6 +199,11 @@ finish {
         { settings.rendering.flowers = null; }
         { keybindings.openMap = "O"; }
         { keybindings.missing = null; }
+        { settings.caveMode.auto = 4; }
+        { settings.display.writingDistance = 33; }
+        { settings.display.arrowColor = "red2"; }
+        { settings.waypoints.minimumLocalZoom = 4.0; }
+        { settings.teleport.commandFormat = 3; }
         { extraSettings.nested.value = true; }
       ];
   samePhysicalKeyAllowed = check {

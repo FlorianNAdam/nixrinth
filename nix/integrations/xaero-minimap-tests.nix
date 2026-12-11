@@ -162,6 +162,44 @@ finish {
           "key_gui.xaero_zoom_in" = "key.keyboard.equal";
         };
   };
+  typedSettings = check {
+    instances.test.integrations.xaeroMinimap = {
+      enable = true;
+      settings = {
+        caveMode.allowedDimensions = [
+          "minecraft:overworld"
+          "minecraft:the_nether"
+        ];
+        caveMode.manualStart = -57;
+        display.arrowColor = "team";
+        display.arrowScale = 1.8;
+        display.chunkGrid = "off";
+        display.frameColor = "gold";
+        display.size = 250;
+        display.uiScale = 4;
+        lightOverlay.type = -3;
+        waypoints.convertDistanceToKmAt = 1000;
+        waypoints.maxDistance = 2147483647;
+        zoom.level = 4;
+      };
+    };
+    checkManifest =
+      m:
+      m.instances.test.config.${file}.settings == {
+        minimap_cave_mode_allowed_dimensions = "[minecraft:overworld,minecraft:the_nether]";
+        minimap_manual_cave_mode_start = -57;
+        minimap_arrow_color = -1;
+        minimap_arrow_scale = 1.8;
+        minimap_chunk_grid = -1;
+        minimap_frame_color = 6;
+        minimap_size = 250;
+        minimap_ui_scale = 4;
+        minimap_light_overlay_type = -3;
+        waypoint_convert_distance_to_km_at = 1000;
+        waypoint_max_distance = 2147483647;
+        minimap_zoom = 4;
+      };
+  };
   invalidValuesRejected =
     lib.all
       (
@@ -177,6 +215,13 @@ finish {
         { display.shape = "triangle"; }
         { radar.enable = "false"; }
         { rendering.flowers = null; }
+        { display.size = 54; }
+        { caveMode.manualStart = -56; }
+        { display.arrowColor = "minimap"; }
+        { caveMode.allowedDimensions = "minecraft:overworld"; }
+        { display.chunkGrid = "not_a_color"; }
+        { lightOverlay.type = 4; }
+        { display.arrowScale = 2.1; }
       ];
   invalidBindingRejected = rejects {
     instances.test.integrations.xaeroMinimap = {

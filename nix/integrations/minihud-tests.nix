@@ -109,6 +109,56 @@ finish {
         StructureToggles."Trial Chambers" = false;
       };
   };
+  fullGenericSettingsCoverage = check {
+    instances.test.integrations.minihud = {
+      enable = true;
+      settings = {
+        generic = {
+          axolotlTooltips = false;
+          biomeOverlayRange = 8;
+          fontScale = 1.5;
+          hudAlignment = "center";
+          translationLanguage = "de_de";
+          entityDataSync.enable = true;
+        };
+        color.textColor = "#11223344";
+        infoLineOrder.coordinates = 3;
+        structureColor = {
+          ancientCity.main = "#11223344";
+          unknown.components = "#55667788";
+        };
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        Generic.axolotlTooltips = false;
+        Generic.biomeOverlayRange = 8;
+        Generic.fontScale = 1.5;
+        Generic.hudAlignment = "center";
+        Generic.translationLanguage = "de_de";
+        Generic.entityDataSync.enabled = true;
+        Colors.textColor = "#11223344";
+        InfoLineOrders.infoCoordinates = 3;
+        StructureColors."Ancient City Main" = "#11223344";
+        StructureColors."Unknown Components" = "#55667788";
+      };
+  };
+  fullGenericHotkeyCoverage = check {
+    instances.test.integrations.minihud = {
+      enable = true;
+      keybindings = {
+        generic.hudDataSync = "F6";
+        generic.shapeEditor = "G";
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        Generic.hudDataSync.hotkey.keys = "F6";
+        GenericHotkeys.shapeEditor.keys = "G";
+      };
+  };
   fullHotkeyCoverage = check {
     instances.test.integrations.minihud = {
       enable = true;
@@ -361,6 +411,28 @@ finish {
         { info.timeIRL = null; }
         { info.unknown = true; }
         { renderer.overlayLightLevel = 1; }
+      ];
+  invalidGenericSettingsRejected =
+    lib.all
+      (
+        settings:
+        rejects {
+          instances.test.integrations.minihud = {
+            enable = true;
+            inherit settings;
+          };
+        }
+      )
+      [
+        { generic.biomeOverlayRange = 33; }
+        { generic.fontScale = 0.0; }
+        { generic.hudAlignment = "middle"; }
+        { generic.entityDataSync = true; }
+        { color.textColor = "#FFF"; }
+        { structureColor.ancientCity.main = "#FFF"; }
+        { generic.debugMessages = true; }
+        { generic.serverNbtRequestRate = 4; }
+        { infoLineOrder.coordinates = 64; }
       ];
   invalidHotkeysRejected =
     lib.all
