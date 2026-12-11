@@ -15,13 +15,74 @@ let
     types.float
     types.str
   ];
+  enum =
+    path: key: values: description:
+    (entry path key (types.enum (builtins.attrNames values)) description)
+    // {
+      encode = value: values.${value};
+    };
+  integer =
+    path: key: min: max: description:
+    entry path key (types.ints.between min max) description;
+  rawInteger =
+    path: key: description:
+    entry path key types.int description;
+  checkedInteger =
+    path: key: check: description:
+    entry path key (types.addCheck types.int check) description;
+  number =
+    path: key: description:
+    entry path key types.number description;
+  numberRange =
+    path: key: min: max: description:
+    entry path key (types.addCheck types.number (value: value >= min && value <= max)) description;
+  text =
+    path: key: description:
+    entry path key types.str description;
+  stringList =
+    path: key: description:
+    (entry path key (types.listOf types.str) description)
+    // {
+      encode = values: "[" + lib.concatStringsSep "," values + "]";
+    };
+  palette = {
+    black = 0;
+    dark_blue = 1;
+    dark_green = 2;
+    dark_aqua = 3;
+    dark_red = 4;
+    dark_purple = 5;
+    gold = 6;
+    gray = 7;
+    dark_gray = 8;
+    blue = 9;
+    green = 10;
+    aqua = 11;
+    red = 12;
+    purple = 13;
+    yellow = 14;
+    white = 15;
+  };
   identifier = name: name != "" && name != "." && name != ".." && !(lib.hasInfix "/" name);
   absolute =
     path:
     lib.hasPrefix "/" path && lib.all (part: part != "." && part != "..") (lib.splitString "/" path);
 in
 {
-  inherit entry boolean binding;
+  inherit
+    entry
+    boolean
+    binding
+    enum
+    integer
+    rawInteger
+    checkedInteger
+    number
+    numberRange
+    text
+    stringList
+    palette
+    ;
   mkIntegration =
     {
       name,
