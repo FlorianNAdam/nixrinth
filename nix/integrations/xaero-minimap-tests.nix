@@ -18,7 +18,7 @@ finish {
   };
   disabledIgnoresDeclarations = check {
     instances.test.integrations.xaeroMinimap = {
-      settings.shape = "circle";
+      settings.display.shape = "circle";
       keybindings.enlargeMap = null;
       sync.group = "missing";
     };
@@ -28,14 +28,14 @@ finish {
     instances.test.integrations.xaeroMinimap = {
       enable = true;
       settings = {
-        shape = "circle";
+        display.shape = "circle";
         radar.enable = false;
         deathpoints = {
           enable = true;
           showOld = false;
           deleteReached = true;
         };
-        flowers = false;
+        rendering.flowers = false;
       };
       extraSettings.custom_setting = 42;
       keybindings = {
@@ -70,11 +70,12 @@ finish {
   moduleMerging = check {
     instances.test.integrations.xaeroMinimap = {
       enable = true;
-      settings.shape = lib.mkDefault "circle";
+      settings.display.shape = lib.mkDefault "circle";
     };
     modules = [
       {
-        programs.nixrinth.instances.test.integrations.xaeroMinimap.settings.shape = lib.mkForce "square";
+        programs.nixrinth.instances.test.integrations.xaeroMinimap.settings.display.shape =
+          lib.mkForce "square";
       }
     ];
     checkManifest = m: m.instances.test.config.${file}.settings == { minimap_shape = 0; };
@@ -83,7 +84,7 @@ finish {
     instances.test = {
       integrations.xaeroMinimap = {
         enable = true;
-        settings.shape = "square";
+        settings.display.shape = "square";
       };
       config.${file} = {
         format = "properties";
@@ -101,7 +102,7 @@ finish {
     instances.test = {
       integrations.xaeroMinimap = {
         enable = true;
-        settings.shape = "square";
+        settings.display.shape = "square";
       };
       config.${file} = {
         format = "properties";
@@ -112,7 +113,7 @@ finish {
   duplicateExtraSettingsRejected = rejects {
     instances.test.integrations.xaeroMinimap = {
       enable = true;
-      settings.shape = "square";
+      settings.display.shape = "square";
       extraSettings.minimap_shape = 0;
     };
   };
@@ -124,6 +125,42 @@ finish {
       };
       extraKeybindings.gui.xaero_enlarge_map = null;
     };
+  };
+  extendedSettingsAndBindings = check {
+    instances.test.integrations.xaeroMinimap = {
+      enable = true;
+      settings = {
+        display.enable = true;
+        radar.smoothDots = false;
+        waypoints.allSets = true;
+        caveMode.allowed = false;
+        slimeChunks.openScreen = true;
+        waystones.discovered = false;
+      };
+      keybindings = {
+        toggleWaypoints = null;
+        toggleEntityRadar = "key.keyboard.r";
+        minimapServerProfiles = "key.keyboard.p";
+        zoomIn = "key.keyboard.equal";
+      };
+    };
+    checkManifest =
+      m:
+      m.instances.test.config.${file}.settings == {
+        display_minimap = true;
+        radar_smooth_dots = false;
+        waypoints_all_sets = true;
+        minimap_cave_mode_allowed = false;
+        minimap_open_slime_chunks_screen = true;
+        discovered_waystone_waypoints = false;
+      }
+      &&
+        m.instances.test.options == {
+          "key_gui.xaero_toggle_waypoints" = "key.keyboard.unknown";
+          "key_gui.xaero_toggle_entity_radar" = "key.keyboard.r";
+          "key_gui.xaero_minimap_server_profiles" = "key.keyboard.p";
+          "key_gui.xaero_zoom_in" = "key.keyboard.equal";
+        };
   };
   invalidValuesRejected =
     lib.all
@@ -137,9 +174,9 @@ finish {
         }
       )
       [
-        { shape = "triangle"; }
+        { display.shape = "triangle"; }
         { radar.enable = "false"; }
-        { flowers = null; }
+        { rendering.flowers = null; }
       ];
   invalidBindingRejected = rejects {
     instances.test.integrations.xaeroMinimap = {
@@ -152,7 +189,7 @@ finish {
       instances.test = {
         integrations.xaeroMinimap = {
           enable = true;
-          settings.shape = "square";
+          settings.display.shape = "square";
         };
         files."config/${file}" = ./xaero-minimap.nix;
       };
@@ -162,7 +199,7 @@ finish {
       instances.test = {
         integrations.xaeroMinimap = {
           enable = true;
-          settings.shape = "square";
+          settings.display.shape = "square";
         };
         symlinks."config/xaero" = "/shared/config";
       };

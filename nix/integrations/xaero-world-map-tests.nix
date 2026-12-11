@@ -14,8 +14,8 @@ finish {
       enable = true;
       settings = {
         radar.enable = false;
-        openingAnimation = false;
-        flowers = false;
+        display.openingAnimation = false;
+        rendering.flowers = false;
       };
       keybindings = {
         openMap = "key.keyboard.o";
@@ -46,7 +46,7 @@ finish {
   };
   disabledIgnoresDeclarations = check {
     instances.test.integrations.xaeroWorldMap = {
-      settings.openingAnimation = false;
+      settings.display.openingAnimation = false;
       keybindings.openMap = "key.keyboard.o";
       sync.group = "missing";
     };
@@ -55,12 +55,12 @@ finish {
   independentEnableFlags = check {
     instances.test.integrations = {
       xaeroMinimap = {
-        settings.shape = "circle";
+        settings.display.shape = "circle";
         keybindings.enlargeMap = null;
       };
       xaeroWorldMap = {
         enable = true;
-        settings.openingAnimation = false;
+        settings.display.openingAnimation = false;
       };
     };
     checkManifest =
@@ -95,7 +95,7 @@ finish {
     instances.test = {
       integrations.xaeroWorldMap = {
         enable = true;
-        settings.flowers = false;
+        settings.rendering.flowers = false;
       };
       config.${file} = {
         format = "properties";
@@ -107,10 +107,42 @@ finish {
     instances.test = {
       integrations.xaeroWorldMap = {
         enable = true;
-        settings.flowers = false;
+        settings.rendering.flowers = false;
       };
       config.${file}.format = "json";
     };
+  };
+  extendedSettingsAndBindings = check {
+    instances.test.integrations.xaeroWorldMap = {
+      enable = true;
+      settings = {
+        display.coordinates = true;
+        waypoints.render = false;
+        caveMode.allowed = true;
+        teleport.partialY = false;
+        display.serverChunkRadius = true;
+      };
+      keybindings = {
+        toggleDimension = null;
+        togglePacChunkClaims = "key.keyboard.c";
+        worldMapServerSettings = "key.keyboard.p";
+      };
+    };
+    checkManifest =
+      m:
+      m.instances.test.config.${file}.settings == {
+        display_coordinates = true;
+        render_waypoints = false;
+        cave_mode_allowed = true;
+        partial_y_teleport = false;
+        display_server_chunk_radius = true;
+      }
+      &&
+        m.instances.test.options == {
+          "key_gui.xaero_toggle_dimension" = "key.keyboard.unknown";
+          "key_gui.xaero_toggle_pac_chunk_claims" = "key.keyboard.c";
+          "key_gui.xaero_world_map_server_settings" = "key.keyboard.p";
+        };
   };
   invalidValuesRejected =
     lib.all
@@ -123,8 +155,8 @@ finish {
         }
       )
       [
-        { settings.openingAnimation = "false"; }
-        { settings.flowers = null; }
+        { settings.display.openingAnimation = "false"; }
+        { settings.rendering.flowers = null; }
         { keybindings.openMap = "O"; }
         { keybindings.missing = null; }
         { extraSettings.nested.value = true; }

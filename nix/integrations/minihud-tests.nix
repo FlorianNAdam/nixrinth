@@ -69,8 +69,8 @@ finish {
     instances.test.integrations.minihud = {
       enable = true;
       settings = {
-        rendering.enable = false;
-        overlays.lightLevel.enable = true;
+        renderer.enable = false;
+        renderer.overlayLightLevel = true;
       };
       keybindings = {
         toggleRendering = "HOME";
@@ -87,6 +87,61 @@ finish {
         RendererToggles.overlayLightLevel = true;
         RendererHotkeys.overlayLightLevel.keys = "";
       };
+  };
+  fullToggleCoverage = check {
+    instances.test.integrations.minihud = {
+      enable = true;
+      settings = {
+        info.fps = true;
+        info.serverTPS = false;
+        renderer.debugChunkBorder = true;
+        structure.ancientCity = true;
+        structure.trialChambers = false;
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        InfoTypeToggles.infoFPS = true;
+        InfoTypeToggles.infoServerTPS = false;
+        RendererToggles.debugChunkBorder = true;
+        StructureToggles."Ancient City" = true;
+        StructureToggles."Trial Chambers" = false;
+      };
+  };
+  fullHotkeyCoverage = check {
+    instances.test.integrations.minihud = {
+      enable = true;
+      keybindings = {
+        info.serverTPS = "F3";
+        renderer.debugChunkBorder = [
+          "LEFT_CONTROL"
+          "B"
+        ];
+        structure.ancientCity = null;
+        generic.shapeEditor = "G";
+      };
+    };
+    checkManifest =
+      m:
+      settingsAt m == {
+        InfoHotkeys.infoServerTPS.keys = "F3";
+        RendererHotkeys.debugChunkBorder.keys = "LEFT_CONTROL,B";
+        StructureHotkeys."Toggle Ancient City".keys = "";
+        GenericHotkeys.shapeEditor.keys = "G";
+      };
+  };
+  rawStructureNameIsNotAnOption = rejects {
+    instances.test.integrations.minihud = {
+      enable = true;
+      settings.structure."Ancient City" = true;
+    };
+  };
+  rendererLightLevelHotkeyIsTopLevelOnly = rejects {
+    instances.test.integrations.minihud = {
+      enable = true;
+      keybindings.renderer.overlayLightLevel = "L";
+    };
   };
   orderedModifierChord = check {
     instances.test.integrations.minihud = {
@@ -305,7 +360,7 @@ finish {
         { info.coordinates = "false"; }
         { info.timeIRL = null; }
         { info.unknown = true; }
-        { overlays.lightLevel.enable = 1; }
+        { renderer.overlayLightLevel = 1; }
       ];
   invalidHotkeysRejected =
     lib.all
