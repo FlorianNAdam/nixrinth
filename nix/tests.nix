@@ -22,6 +22,10 @@ let
         distance = 16;
       };
     };
+    "quick_hotkeys.json5" = {
+      format = "json5";
+      settings.autoSwapEnabled = true;
+    };
     "mod.properties" = {
       format = "properties";
       settings = {
@@ -375,6 +379,8 @@ let
           settings.key = null;
         };
       };
+    json5Settings =
+      valid.programs.nixrinth.instances.fabric.config."quick_hotkeys.json5".format == "json5";
   };
 in
 assert lib.all (value: value) (builtins.attrValues tests);

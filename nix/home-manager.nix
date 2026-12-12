@@ -56,6 +56,7 @@ let
         format = lib.mkOption {
           type = lib.types.enum [
             "json"
+            "json5"
             "toml"
             "properties"
           ];
@@ -81,7 +82,7 @@ let
         initialSettings = lib.mkOption {
           type = lib.types.attrsOf ((pkgs.formats.json { }).type);
           default = { };
-          description = "JSON values used only when creating a missing file, before applying settings. Existing files are never seeded again. Only supported for JSON.";
+          description = "JSON values used only when creating a missing file, before applying settings. Existing files are never seeded again. Supported for JSON and JSON5.";
         };
       };
     }
@@ -248,7 +249,7 @@ let
         config = lib.mkOption {
           type = lib.types.attrsOf configFileType;
           default = { };
-          description = "Files relative to the instance config/ directory. Declared settings are reconciled on every run, preserving undeclared settings and files. Missing files are created; empty settings do nothing. Invalid existing files are left untouched and reported. JSON formatting may change; TOML and properties preserve unrelated formatting and comments. Paths must not overlap files overrides.";
+          description = "Files relative to the instance config/ directory. Declared settings are reconciled on every run, preserving undeclared settings and files. Missing files are created; empty settings do nothing. Invalid existing files are left untouched and reported. JSON/JSON5 formatting and comments may change; TOML and properties preserve unrelated formatting and comments. Paths must not overlap files overrides.";
           example = lib.literalExpression ''
             {
               "sodium-options.json" = {
@@ -437,13 +438,19 @@ in
               target = "config/${path}";
               overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
             in
-            (file.format == "json" || file.initialSettings == { })
+            (
+              builtins.elem file.format [
+                "json"
+                "json5"
+              ]
+              || file.initialSettings == { }
+            )
             && lib.all (part: part != "" && part != "." && part != "..") parts
             && !(lib.any (other: overlaps target other) (builtins.attrNames instance.files))
             && !(lib.any (other: other != path && overlaps path other) (
               builtins.attrNames (resolvedConfig instance)
             ));
-          message = "programs.nixrinth.instances.${key}.config.${path}: paths must be relative to config/, without empty, . or .. components, and must not overlap other config declarations or files overrides; initialSettings requires JSON";
+          message = "programs.nixrinth.instances.${key}.config.${path}: paths must be relative to config/, without empty, . or .. components, and must not overlap other config declarations or files overrides; initialSettings requires JSON or JSON5";
         }) (resolvedConfig instance)
         ++ lib.concatLists (
           lib.mapAttrsToList

@@ -21,6 +21,7 @@ pub(crate) struct ConfigFile {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Format {
     Json,
+    Json5,
     Toml,
     Properties,
 }
@@ -53,7 +54,7 @@ pub(crate) fn validate(
             return Err(format!("conflicting config path: config/{name}").into());
         }
         match file.format {
-            Format::Json => {}
+            Format::Json | Format::Json5 => {}
             Format::Toml => {
                 if !file.initial_settings.is_empty() {
                     return Err(format!("config/{name}: initial settings require JSON").into());
@@ -98,13 +99,17 @@ fn patch_file(path: &Path, file: &ConfigFile) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let output = match file.format {
-        Format::Json => {
+        Format::Json | Format::Json5 => {
             let mut value = match &current {
-                Some(bytes) => serde_json::from_slice::<Value>(bytes)?,
+                Some(bytes) => match file.format {
+                    Format::Json => serde_json::from_slice::<Value>(bytes)?,
+                    Format::Json5 => json5::from_str::<Value>(std::str::from_utf8(bytes)?)?,
+                    _ => unreachable!(),
+                },
                 None => Value::Object(file.initial_settings.clone()),
             };
             if !value.is_object() {
-                return Err("existing JSON config must contain an object".into());
+                return Err("existing JSON/JSON5 config must contain an object".into());
             }
             let before = value.clone();
             merge_json(&mut value, &Value::Object(file.settings.clone()));
@@ -429,6 +434,29 @@ mod tests {
         let files = BTreeMap::from([("new.json".into(), file)]);
         patch(&dir, &files)?;
         assert!(dir.join("config/new.json").is_file());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn json5_patches_unquoted_keys_preserving_unmanaged_values_and_matching_bytes() -> Result<()> {
+        let dir = setup()?;
+        let path = dir.join("config/quick_hotkeys.json5");
+        let file = declaration(Format::Json5, json!({"autoSwapEnabled": false}));
+        let original = "// mod config\n{ autoSwapEnabled: false, other: ['minecraft:elytra'], }\n";
+        fs::create_dir(dir.join("config"))?;
+        fs::write(&path, original)?;
+        patch_file(&path, &file)?;
+        assert_eq!(fs::read_to_string(&path)?, original);
+        let changed = declaration(Format::Json5, json!({"autoSwapEnabled": true}));
+        patch_file(&path, &changed)?;
+        assert_eq!(
+            json5::from_str::<Value>(&fs::read_to_string(&path)?)?,
+            json!({"autoSwapEnabled": true, "other": ["minecraft:elytra"]})
+        );
+        fs::write(&path, "{ autoSwapEnabled: ")?;
+        assert!(patch_file(&path, &changed).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "{ autoSwapEnabled: ");
         fs::remove_dir_all(dir)?;
         Ok(())
     }
