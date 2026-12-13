@@ -278,11 +278,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796917051,
-        "narHash": "sha256-ATasktyhsNx3FXzG05ZkxiByNNGoy5MFpgjyy0MX4WE=",
+        "lastModified": 1797173575,
+        "narHash": "sha256-1WrBQqtUlkTfqouXrYTrminR6F4yIQn8atpp69NsczI=",
         "owner": "FlorianNAdam",
         "repo": "xaero-sync",
-        "rev": "8f8e03e63dfc64b9da871129410c0678b7108901",
+        "rev": "90b633801edfda91bf188314becaf698e2550816",
         "type": "github"
       },
       "original": {

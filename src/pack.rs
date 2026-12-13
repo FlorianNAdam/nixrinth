@@ -1,23 +1,18 @@
 use crate::{
     config::{safe_path, Instance},
+    fsutil::temporary_path,
     modrinth::ResolvedProject,
     Result,
 };
 use anyhow::{anyhow, Context};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    path::Path,
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
-
-pub(crate) fn temporary_path(path: &Path) -> Result<PathBuf> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    Ok(path.with_file_name(format!(".nixrinth-{}-{nonce}.tmp", std::process::id())))
-}
 
 pub(crate) fn generate(
     instance: &Instance,
@@ -25,6 +20,22 @@ pub(crate) fn generate(
     dest: &Path,
     digest: &str,
 ) -> Result<()> {
+    let (files, names) = index_files(versions)?;
+    validate_overrides(instance, &names)?;
+    let index = json!({
+        "game": "minecraft",
+        "formatVersion": 1,
+        "name": format!("Nixrinth | {}", instance.name),
+        "versionId": format!("nixrinth-{}", &digest[..16]),
+        "files": files,
+        "dependencies": index_dependencies(instance)
+    });
+    write_archive(instance, &index, dest)
+}
+
+fn index_files(
+    versions: &BTreeMap<String, ResolvedProject>,
+) -> Result<(Vec<Value>, HashSet<String>)> {
     let mut files = Vec::new();
     let mut names = HashSet::new();
     for resolved in versions.values() {
@@ -65,12 +76,20 @@ pub(crate) fn generate(
         }));
     }
     files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok((files, names))
+}
+
+fn validate_overrides(instance: &Instance, names: &HashSet<String>) -> Result<()> {
     for name in instance.files.keys() {
         safe_path(name)?;
         if names.contains(name) {
             return Err(anyhow!("override conflicts with Modrinth mod: {name}"));
         }
     }
+    Ok(())
+}
+
+fn index_dependencies(instance: &Instance) -> serde_json::Map<String, Value> {
     let mut dependencies = serde_json::Map::new();
     dependencies.insert("minecraft".into(), json!(instance.game_version));
     if let Some(version) = &instance.loader_version {
@@ -83,11 +102,10 @@ pub(crate) fn generate(
         };
         dependencies.insert(loader.into(), json!(version));
     }
-    let index = json!({
-        "game": "minecraft", "formatVersion": 1,
-        "name": format!("Nixrinth | {}", instance.name), "versionId": format!("nixrinth-{}", &digest[..16]),
-        "files": files, "dependencies": dependencies
-    });
+    dependencies
+}
+
+fn write_archive(instance: &Instance, index: &Value, dest: &Path) -> Result<()> {
     let tmp = temporary_path(dest)?;
     let result = (|| -> Result<()> {
         let out = fs::OpenOptions::new()
@@ -96,7 +114,7 @@ pub(crate) fn generate(
             .open(&tmp)?;
         let mut archive = ZipWriter::new(out);
         archive.start_file("modrinth.index.json", SimpleFileOptions::default())?;
-        archive.write_all(&serde_json::to_vec_pretty(&index)?)?;
+        archive.write_all(&serde_json::to_vec_pretty(index)?)?;
         if let Some(icon) = &instance.icon {
             archive.start_file("icon.png", SimpleFileOptions::default())?;
             io::copy(&mut fs::File::open(icon)?, &mut archive)?;
@@ -123,7 +141,10 @@ mod tests {
         modrinth::{ProjectKind, ResolvedProject, Version, VersionFile},
     };
     use serde_json::Value;
-    use std::io::Read;
+    use std::{
+        io::Read,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn generates_pack_with_mods_and_overrides() -> Result<()> {

@@ -1,4 +1,4 @@
-use crate::{config::Instance, pack::temporary_path, Result};
+use crate::{config::Instance, fsutil::temporary_path, Result};
 use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
 use std::{

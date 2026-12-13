@@ -1,5 +1,6 @@
 mod config;
 mod config_files;
+mod fsutil;
 mod modrinth;
 mod options;
 mod pack;

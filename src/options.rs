@@ -1,4 +1,4 @@
-use crate::{config::OptionValue, pack::temporary_path, Result};
+use crate::{config::OptionValue, fsutil::write_atomic, Result};
 use anyhow::anyhow;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,10 +52,7 @@ pub(crate) fn patch(instance_dir: &Path, options: &BTreeMap<String, OptionValue>
     if output == current {
         return Ok(());
     }
-    let tmp = temporary_path(&file)?;
-    fs::write(&tmp, output)?;
-    fs::rename(&tmp, &file)?;
-    Ok(())
+    write_atomic(&file, output.as_bytes())
 }
 
 #[cfg(test)]
