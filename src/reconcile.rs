@@ -28,6 +28,16 @@ enum Flow {
     LauncherRunning,
 }
 
+struct DeclaredContext<'a> {
+    listing: &'a [Listing],
+    markers: &'a [(Listing, Marker)],
+    marked: &'a BTreeMap<String, (&'a Listing, &'a Marker)>,
+    deleted: &'a HashSet<String>,
+    cache: &'a Path,
+    cli: &'a str,
+    curl: &'a str,
+}
+
 pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> Result<()> {
     validate_declarations(config)?;
     let listing = match read_listing(cli) {
@@ -52,13 +62,15 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     if matches!(
         reconcile_declared(
             config,
-            &listing,
-            &markers,
-            &marked,
-            &deleted,
-            &cache,
-            cli,
-            curl,
+            DeclaredContext {
+                listing: &listing,
+                markers: &markers,
+                marked: &marked,
+                deleted: &deleted,
+                cache: &cache,
+                cli,
+                curl,
+            },
             &mut failures
         ),
         Flow::LauncherRunning
@@ -87,20 +99,13 @@ fn validate_declarations(config: &Config) -> Result<()> {
     Ok(())
 }
 
-fn group_markers(
-    markers: &[(Listing, Marker)],
-) -> Result<BTreeMap<String, Vec<(&Listing, &Marker)>>> {
-    let mut marked: BTreeMap<String, Vec<(&Listing, &Marker)>> = BTreeMap::new();
+fn group_markers(markers: &[(Listing, Marker)]) -> Result<BTreeMap<String, (&Listing, &Marker)>> {
+    let mut marked = BTreeMap::new();
     for (entry, marker) in markers {
-        marked
-            .entry(marker.key.clone())
-            .or_default()
-            .push((entry, marker));
-    }
-    for (key, found) in &marked {
-        if found.len() > 1 {
+        if marked.insert(marker.key.clone(), (entry, marker)).is_some() {
             return Err(anyhow!(
-                "multiple instances are marked as nixrinth instance {key}"
+                "multiple instances are marked as nixrinth instance {}",
+                marker.key
             ));
         }
     }
@@ -172,29 +177,22 @@ fn remove_stale(
 
 fn reconcile_declared(
     config: &Config,
-    listing: &[Listing],
-    markers: &[(Listing, Marker)],
-    marked: &BTreeMap<String, Vec<(&Listing, &Marker)>>,
-    deleted: &HashSet<String>,
-    cache: &Path,
-    cli: &str,
-    curl: &str,
+    context: DeclaredContext<'_>,
     failures: &mut Vec<String>,
 ) -> Flow {
     for (key, instance) in &config.instances {
-        let existing = marked
-            .get(key)
-            .and_then(|found| found.first())
-            .map(|(entry, marker)| (*entry, *marker));
+        let existing = context.marked.get(key).copied();
         let collision = if existing.is_none() {
-            listing
+            context
+                .listing
                 .iter()
-                .find(|entry| entry.name == instance.name && !deleted.contains(&entry.id))
+                .find(|entry| entry.name == instance.name && !context.deleted.contains(&entry.id))
         } else {
             None
         };
         let result = if let Some(collision) = collision {
-            let managed_as = markers
+            let managed_as = context
+                .markers
                 .iter()
                 .find(|(entry, _)| entry.id == collision.id)
                 .map(|(_, marker)| format!(" (managed as {})", marker.key))
@@ -204,7 +202,14 @@ fn reconcile_declared(
                 instance.name
             ))
         } else {
-            reconcile_instance(key, instance, existing, cache, cli, curl)
+            reconcile_instance(
+                key,
+                instance,
+                existing,
+                context.cache,
+                context.cli,
+                context.curl,
+            )
         };
         if let Err(error) = result {
             if matches!(record_failure(error, key, failures), Flow::LauncherRunning) {

@@ -49,6 +49,12 @@ let
       kind = "file";
       destination = "${cfg.sharedDirectory}/${group}/${path}";
     }) instance.sharedFiles;
+  encodeProjects = lib.mapAttrs (
+    _: choice: {
+      inherit (choice) project version;
+      version_id = choice.versionId;
+    }
+  );
   fileType = lib.types.either lib.types.path lib.types.package;
   configFileType = lib.types.submodule (
     { config, ... }: {
@@ -291,19 +297,9 @@ let
         icon = if instance.icon == null then null else toString instance.icon;
         game_version = instance.gameVersion;
         loader_version = instance.loaderVersion;
-        mods = lib.mapAttrs (_: mod: {
-          inherit (mod) project;
-          inherit (mod) version;
-          version_id = mod.versionId;
-        }) instance.mods;
-        shaderpacks = lib.mapAttrs (_: pack: {
-          inherit (pack) project version;
-          version_id = pack.versionId;
-        }) instance.shaderpacks;
-        resourcepacks = lib.mapAttrs (_: pack: {
-          inherit (pack) project version;
-          version_id = pack.versionId;
-        }) instance.resourcepacks;
+        mods = encodeProjects instance.mods;
+        shaderpacks = encodeProjects instance.shaderpacks;
+        resourcepacks = encodeProjects instance.resourcepacks;
         options = minecraft.encode instance;
         files = lib.mapAttrs (_: source: toString source) instance.files;
         symlinks = resolvedLinks instance;
@@ -434,9 +430,7 @@ in
         ++ lib.mapAttrsToList (path: file: {
           assertion =
             let
-              parts = lib.splitString "/" path;
               target = "config/${path}";
-              overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
             in
             (
               builtins.elem file.format [
@@ -445,7 +439,7 @@ in
               ]
               || file.initialSettings == { }
             )
-            && lib.all (part: part != "" && part != "." && part != "..") parts
+            && relativePath path
             && !(lib.any (other: overlaps target other) (builtins.attrNames instance.files))
             && !(lib.any (other: other != path && overlaps path other) (
               builtins.attrNames (resolvedConfig instance)
