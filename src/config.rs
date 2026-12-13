@@ -1,4 +1,5 @@
-use crate::Result;
+use crate::{hex_digest, Result};
+use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -92,7 +93,7 @@ pub(crate) fn safe_path(name: &str) -> Result<()> {
             if first == "mods" || first == "config" || first == "shaderpacks" || first == "resourcepacks")
         || path.components().count() < 2
     {
-        return Err(format!("invalid override path: {name:?}").into());
+        return Err(anyhow!("invalid override path: {name:?}"));
     }
     Ok(())
 }
@@ -102,7 +103,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
         let directory = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or("invalid instance path")?;
+            .context("invalid instance path")?;
         if !path.is_absolute()
             || path
                 .components()
@@ -112,7 +113,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
                 .chars()
                 .any(|c| c.is_control() || "/\\?*:'\"|<>!".contains(c))
         {
-            return Err("invalid instance path".into());
+            return Err(anyhow!("invalid instance path"));
         }
     }
     if instance.name.is_empty()
@@ -123,7 +124,9 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
         )
         || (instance.loader == "vanilla") != instance.loader_version.is_none()
     {
-        return Err("invalid name, game version or loader/version combination".into());
+        return Err(anyhow!(
+            "invalid name, game version or loader/version combination"
+        ));
     }
     for (category, projects) in [
         ("mod", &instance.mods),
@@ -135,16 +138,16 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
                 || choice.version_id.as_deref().is_some_and(|id| !valid_id(id))
                 || (choice.version.is_some() && choice.version_id.is_some())
             {
-                return Err(
-                    format!("{category} {name} has an invalid project or version choice").into(),
-                );
+                return Err(anyhow!(
+                    "{category} {name} has an invalid project or version choice"
+                ));
             }
         }
     }
     for (name, path) in &instance.files {
         safe_path(name)?;
         if !path.is_file() {
-            return Err(format!("missing override file: {}", path.display()).into());
+            return Err(anyhow!("missing override file: {}", path.display()));
         }
     }
     for (name, value) in &instance.options {
@@ -152,7 +155,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
             || name.contains([':', '\n', '\r'])
             || value.as_text().contains(['\n', '\r'])
         {
-            return Err(format!("invalid options.txt entry: {name:?}").into());
+            return Err(anyhow!("invalid options.txt entry: {name:?}"));
         }
     }
     crate::config_files::validate(&instance.config, &instance.files)?;
@@ -160,16 +163,15 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
     if let Some(icon) = &instance.icon {
         let metadata = fs::metadata(icon)?;
         if !metadata.is_file() || metadata.len() < 8 || metadata.len() >= 4 * 1024 * 1024 {
-            return Err(format!(
+            return Err(anyhow!(
                 "instance icon must be a PNG smaller than 4 MiB: {}",
                 icon.display()
-            )
-            .into());
+            ));
         }
         let mut signature = [0; 8];
         fs::File::open(icon)?.read_exact(&mut signature)?;
         if signature != *b"\x89PNG\r\n\x1a\n" {
-            return Err(format!("instance icon is not a PNG: {}", icon.display()).into());
+            return Err(anyhow!("instance icon is not a PNG: {}", icon.display()));
         }
     }
     Ok(())
@@ -207,13 +209,24 @@ pub(crate) fn instance_digest(instance: &Instance) -> Result<String> {
     for (name, source) in &instance.files {
         hash.update(name.as_bytes());
         let mut file_hash = Sha256::new();
-        io::copy(&mut fs::File::open(source)?, &mut file_hash)?;
+        hash_reader(&mut fs::File::open(source)?, &mut file_hash)?;
         hash.update(file_hash.finalize());
     }
     if let Some(icon) = &instance.icon {
         let mut icon_hash = Sha256::new();
-        io::copy(&mut fs::File::open(icon)?, &mut icon_hash)?;
+        hash_reader(&mut fs::File::open(icon)?, &mut icon_hash)?;
         hash.update(icon_hash.finalize());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex_digest(hash.finalize()))
+}
+
+fn hash_reader(reader: &mut impl Read, hash: &mut Sha256) -> io::Result<()> {
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        hash.update(&buffer[..read]);
+    }
 }

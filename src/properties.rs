@@ -1,6 +1,7 @@
 //! Java properties codec. Raw files use ISO-8859-1; non-ASCII values written
 //! here use UTF-16 Unicode escapes, independent of the platform's encoding.
 use crate::Result;
+use anyhow::{anyhow, Context};
 
 fn whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\x0c')
@@ -83,7 +84,7 @@ fn decode(bytes: &[u8]) -> Result<String> {
             units.push(u16::from(byte));
             continue;
         }
-        let escaped = *bytes.get(index).ok_or("incomplete properties escape")?;
+        let escaped = *bytes.get(index).context("incomplete properties escape")?;
         index += 1;
         units.push(match escaped {
             b't' => u16::from(b'\t'),
@@ -93,10 +94,10 @@ fn decode(bytes: &[u8]) -> Result<String> {
             b'u' => {
                 let hex = bytes
                     .get(index..index + 4)
-                    .ok_or("incomplete properties Unicode escape")?;
+                    .context("incomplete properties Unicode escape")?;
                 let hex = std::str::from_utf8(hex)?;
                 if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return Err("invalid properties Unicode escape".into());
+                    return Err(anyhow!("invalid properties Unicode escape"));
                 }
                 index += 4;
                 u16::from_str_radix(hex, 16)?

@@ -1,9 +1,11 @@
 use crate::{
     config::{instance_digest, validate, Config, Instance},
+    hex_digest,
     modrinth::resolve,
     pack::{generate, temporary_path},
     settings, Result,
 };
+use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -49,13 +51,13 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-fn launcher_running(error: &(dyn std::error::Error + 'static)) -> bool {
+fn launcher_running(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<CliError>()
         .is_some_and(|error| error.code.as_deref() == Some("launcher_running"))
 }
 
-fn skip_if_launcher_running(error: &(dyn std::error::Error + 'static)) -> bool {
+fn skip_if_launcher_running(error: &anyhow::Error) -> bool {
     if launcher_running(error) {
         println!("Modrinth App is running; skipping reconcile");
         return true;
@@ -67,13 +69,13 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     let mut names = HashSet::new();
     for (key, instance) in &config.instances {
         if !names.insert(&instance.name) {
-            return Err(format!("duplicate launcher name: {}", instance.name).into());
+            return Err(anyhow!("duplicate launcher name: {}", instance.name));
         }
-        validate(instance).map_err(|error| format!("{key}: {error}"))?;
+        validate(instance).map_err(|error| anyhow!("{key}: {error}"))?;
     }
     let listing = match read_listing(cli) {
         Ok(listing) => listing,
-        Err(error) if skip_if_launcher_running(error.as_ref()) => return Ok(()),
+        Err(error) if skip_if_launcher_running(&error) => return Ok(()),
         Err(error) => {
             eprintln!("nixrinth: failed to list instances; skipping reconcile: {error}");
             return Ok(());
@@ -89,7 +91,9 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
     }
     for (key, found) in &marked {
         if found.len() > 1 {
-            return Err(format!("multiple instances are marked as nixrinth instance {key}").into());
+            return Err(anyhow!(
+                "multiple instances are marked as nixrinth instance {key}"
+            ));
         }
     }
     let mut failures = Vec::new();
@@ -103,7 +107,7 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
                 let path = entry
                     .path
                     .as_ref()
-                    .ok_or("CLI did not return an instance path")?;
+                    .context("CLI did not return an instance path")?;
                 let mut marker = marker.clone();
                 let result =
                     crate::symlinks::reconcile(path, &BTreeMap::new(), &mut marker.symlinks);
@@ -123,7 +127,7 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
                     deleted.insert(entry.id.clone());
                 }
                 Err(error) => {
-                    if skip_if_launcher_running(error.as_ref()) {
+                    if skip_if_launcher_running(&error) {
                         return Ok(());
                     }
                     eprintln!("nixrinth: {}: {error}", marker.key);
@@ -156,16 +160,15 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
                 .find(|(entry, _)| entry.id == collision.id)
                 .map(|(_, marker)| format!(" (managed as {})", marker.key))
                 .unwrap_or_default();
-            Err(format!(
+            Err(anyhow!(
                 "instance named {:?} exists{managed_as} but is not managed by this declaration; refusing to adopt or duplicate it",
                 instance.name
-            )
-            .into())
+            ))
         } else {
             reconcile_instance(key, instance, existing, &cache, cli, curl)
         };
         if let Err(error) = result {
-            if skip_if_launcher_running(error.as_ref()) {
+            if skip_if_launcher_running(&error) {
                 return Ok(());
             }
             eprintln!("nixrinth: {key}: {error}");
@@ -173,7 +176,7 @@ pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> R
         }
     }
     if let Err(error) = settings::reconcile(&config.settings, cli) {
-        if skip_if_launcher_running(error.as_ref()) {
+        if skip_if_launcher_running(&error) {
             return Ok(());
         }
         eprintln!("nixrinth: settings: {error}");
@@ -206,13 +209,13 @@ fn reconcile_instance(
         let actual = entry
             .path
             .as_ref()
-            .ok_or("CLI did not return an instance path")?;
+            .context("CLI did not return an instance path")?;
         let expected = fs::canonicalize(expected).unwrap_or_else(|_| expected.clone());
         if fs::canonicalize(actual)? != expected {
-            return Err(format!(
+            return Err(anyhow!(
                 "instance {key} is at {}, expected {}; changing an existing instance directory is not supported",
                 actual.display(), expected.display()
-            ).into());
+            ));
         }
     }
     let digest = instance_digest(instance)?;
@@ -225,7 +228,7 @@ fn reconcile_instance(
         existing.and_then(|(entry, _)| entry.path.clone())
     } else {
         fs::create_dir_all(cache)?;
-        let key_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let key_hash = hex_digest(Sha256::digest(key.as_bytes()));
         let file = cache.join(format!("{key_hash}-{digest}.mrpack"));
         if !file.is_file() {
             println!("Resolving mods for {key}");
@@ -249,7 +252,7 @@ fn reconcile_instance(
                 "instances",
                 "create",
                 "--pack",
-                file.to_str().ok_or("non-UTF8 pack path")?,
+                file.to_str().context("non-UTF8 pack path")?,
                 "--name",
                 &instance.name,
             ];
@@ -258,24 +261,25 @@ fn reconcile_instance(
                     "--path",
                     path.file_name()
                         .and_then(|name| name.to_str())
-                        .ok_or("invalid instance path")?,
+                        .context("invalid instance path")?,
                 ]);
             }
             cli_call(cli, &args)?
         };
         let id = response["instanceId"]
             .as_str()
-            .ok_or("CLI did not return an instanceId")?;
+            .context("CLI did not return an instanceId")?;
         let path = response["path"]
             .as_str()
             .map(PathBuf::from)
             .or_else(|| existing.and_then(|(entry, _)| entry.path.clone()))
-            .ok_or("CLI did not return an instance path")?;
+            .context("CLI did not return an instance path")?;
         if let Some(expected) = &instance.path {
             if fs::canonicalize(&path)? != fs::canonicalize(expected)? {
-                return Err(
-                    format!("CLI returned unexpected instance path: {}", path.display()).into(),
-                );
+                return Err(anyhow!(
+                    "CLI returned unexpected instance path: {}",
+                    path.display()
+                ));
             }
         }
         // A pack install renames the instance after the pack title, so reapply
@@ -303,7 +307,7 @@ fn reconcile_instance(
     {
         return Ok(());
     }
-    let path = path.ok_or("CLI did not return an instance path")?;
+    let path = path.context("CLI did not return an instance path")?;
     let mut failures = Vec::new();
     let mut marker: Marker = serde_json::from_slice(&fs::read(path.join(MARKER))?)?;
     if let Err(error) = crate::symlinks::reconcile(&path, &instance.symlinks, &mut marker.symlinks)
@@ -320,14 +324,14 @@ fn reconcile_instance(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("; ").into())
+        Err(anyhow!("{}", failures.join("; ")))
     }
 }
 
 fn read_listing(cli: &str) -> Result<Vec<Listing>> {
     let listing = cli_call(cli, &["instances", "list"])?;
     serde_json::from_value(listing)
-        .map_err(|error| format!("invalid CLI instance listing: {error}").into())
+        .map_err(|error| anyhow!("invalid CLI instance listing: {error}"))
 }
 
 fn read_markers(listing: &[Listing]) -> Vec<(&Listing, Marker)> {
@@ -382,7 +386,7 @@ pub(crate) fn cli_call(cli: &str, args: &[&str]) -> Result<Value> {
         .args(args)
         .env("RUST_LOG", "error")
         .output()
-        .map_err(|error| format!("failed to run {command}: {error}"))?;
+        .map_err(|error| anyhow!("failed to run {command}: {error}"))?;
     let response = parse_envelope(&output.stdout).or_else(|| parse_envelope(&output.stderr));
     if !output.status.success() {
         let detail = response
@@ -394,20 +398,23 @@ pub(crate) fn cli_call(cli: &str, args: &[&str]) -> Result<Value> {
             .as_ref()
             .and_then(|response| response["error"]["code"].as_str())
             .map(str::to_owned);
-        return Err(Box::new(CliError {
+        return Err(CliError {
             command,
             detail,
             code,
-        }));
+        }
+        .into());
     }
     let response = response.ok_or_else(|| {
-        format!(
+        anyhow!(
             "{command}: no JSON response (stdout: {})",
             summarize(&output.stdout)
         )
     })?;
     if response["schemaVersion"] != 1 {
-        return Err(format!("{command}: unsupported modrinth-cli schema version").into());
+        return Err(anyhow!(
+            "{command}: unsupported modrinth-cli schema version"
+        ));
     }
     Ok(response["data"].clone())
 }
@@ -511,8 +518,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let mut config = config("Fabric Nix", false);
         config.instances.get_mut("fabric").unwrap().path = Some(dir.join("instances/id-1"));
         run(&config, &dir, cli, curl)?;
@@ -535,8 +542,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let config = config("Fabric Nix", false);
         run(&config, &dir, cli, curl)?;
         let digest = marker(&dir)?.digest;
@@ -557,8 +564,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let mut config = config("Fabric Nix", false);
         run(&config, &dir, cli, curl)?;
         config.instances.get_mut("fabric").unwrap().name = "Custom".into();
@@ -578,8 +585,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let mut config = config("Fabric Nix", false);
         // Create with an old-style marker, then introduce link declarations.
         run(&config, &dir, cli, curl)?;
@@ -631,8 +638,8 @@ mod tests {
             let dir = setup()?;
             let cli = dir.join("cli");
             let curl = dir.join("curl");
-            let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-            let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+            let cli = cli.to_str().context("non-UTF8 test path")?;
+            let curl = curl.to_str().context("non-UTF8 test path")?;
             let mut config = config("Fabric Nix", prune);
             let destination = dir.join("shared/saves");
             let shared_file = dir.join("shared/servers.dat");
@@ -701,8 +708,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         fs::write(dir.join("noise"), "")?;
         let mut config = config("Fabric Nix", false);
         run(&config, &dir, cli, curl)?;
@@ -726,8 +733,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let config = Config {
             prune: false,
             settings: BTreeMap::new(),
@@ -748,8 +755,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let mut config = config("Fabric Nix", false);
         config
             .instances
@@ -779,8 +786,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let mut config = config("Fabric Nix", false);
         let declaration = |value| crate::config_files::ConfigFile {
             format: crate::config_files::Format::Json,
@@ -831,8 +838,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         fs::write(dir.join("fail"), "list")?;
         run(&config("Fabric Nix", true), &dir, cli, curl)?;
         assert!(!dir.join("instances/id-1").exists());
@@ -846,8 +853,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         fs::write(dir.join("launcher-running"), "")?;
         run(&config("Fabric Nix", false), &dir, cli, curl)?;
         assert!(!dir.join("instances/id-1").exists());
@@ -861,8 +868,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let path = dir.join("instances/id-1");
         fs::create_dir_all(&path)?;
         write_marker(&path, "old", "digest")?;
@@ -877,8 +884,8 @@ mod tests {
         let dir = setup()?;
         let cli = dir.join("cli");
         let curl = dir.join("curl");
-        let cli = cli.to_str().ok_or("non-UTF8 test path")?;
-        let curl = curl.to_str().ok_or("non-UTF8 test path")?;
+        let cli = cli.to_str().context("non-UTF8 test path")?;
+        let curl = curl.to_str().context("non-UTF8 test path")?;
         let path = dir.join("instances/id-1");
         fs::create_dir_all(&path)?;
         write_marker(&path, "old", "digest")?;

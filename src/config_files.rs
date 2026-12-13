@@ -1,4 +1,5 @@
 use crate::{pack::temporary_path, Result};
+use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -41,7 +42,7 @@ pub(crate) fn validate(
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_)))
         {
-            return Err(format!("invalid config path: {name:?}").into());
+            return Err(anyhow!("invalid config path: {name:?}"));
         }
         let target = Path::new("config").join(path);
         if overrides.keys().any(|other| {
@@ -51,23 +52,23 @@ pub(crate) fn validate(
             .iter()
             .any(|other| *other != path && other.starts_with(path))
         {
-            return Err(format!("conflicting config path: config/{name}").into());
+            return Err(anyhow!("conflicting config path: config/{name}"));
         }
         match file.format {
             Format::Json | Format::Json5 => {}
             Format::Toml => {
                 if !file.initial_settings.is_empty() {
-                    return Err(format!("config/{name}: initial settings require JSON").into());
+                    return Err(anyhow!("config/{name}: initial settings require JSON"));
                 }
                 toml_value(&Value::Object(file.settings.clone()))
-                    .map_err(|error| format!("config/{name}: {error}"))?;
+                    .map_err(|error| anyhow!("config/{name}: {error}"))?;
             }
             Format::Properties => {
                 if !file.initial_settings.is_empty() {
-                    return Err(format!("config/{name}: initial settings require JSON").into());
+                    return Err(anyhow!("config/{name}: initial settings require JSON"));
                 }
                 for value in file.settings.values() {
-                    property_text(value).map_err(|error| format!("config/{name}: {error}"))?;
+                    property_text(value).map_err(|error| anyhow!("config/{name}: {error}"))?;
                 }
             }
         }
@@ -88,7 +89,7 @@ pub(crate) fn patch(instance_dir: &Path, files: &BTreeMap<String, ConfigFile>) -
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("; ").into())
+        Err(anyhow!("{}", failures.join("; ")))
     }
 }
 
@@ -109,7 +110,7 @@ fn patch_file(path: &Path, file: &ConfigFile) -> Result<()> {
                 None => Value::Object(file.initial_settings.clone()),
             };
             if !value.is_object() {
-                return Err("existing JSON/JSON5 config must contain an object".into());
+                return Err(anyhow!("existing JSON/JSON5 config must contain an object"));
             }
             let before = value.clone();
             merge_json(&mut value, &Value::Object(file.settings.clone()));
@@ -133,7 +134,10 @@ fn patch_file(path: &Path, file: &ConfigFile) -> Result<()> {
     if current.as_deref() == Some(output.as_slice()) {
         return Ok(());
     }
-    fs::create_dir_all(path.parent().ok_or("config file has no parent directory")?)?;
+    fs::create_dir_all(
+        path.parent()
+            .context("config file has no parent directory")?,
+    )?;
     let tmp = temporary_path(path)?;
     let result = (|| -> Result<()> {
         let mut out = fs::OpenOptions::new()
@@ -169,15 +173,15 @@ fn merge_json(current: &mut Value, desired: &Value) {
 
 fn toml_value(value: &Value) -> Result<toml_edit::Value> {
     Ok(match value {
-        Value::Null => return Err("TOML settings cannot contain null".into()),
+        Value::Null => return Err(anyhow!("TOML settings cannot contain null")),
         Value::Bool(value) => (*value).into(),
         Value::Number(value) => {
             if let Some(value) = value.as_i64() {
                 value.into()
             } else if value.is_f64() {
-                value.as_f64().ok_or("invalid TOML float")?.into()
+                value.as_f64().context("invalid TOML float")?.into()
             } else {
-                return Err("TOML integer is outside the signed 64-bit range".into());
+                return Err(anyhow!("TOML integer is outside the signed 64-bit range"));
             }
         }
         Value::String(value) => value.as_str().into(),
@@ -235,7 +239,7 @@ fn merge_toml(table: &mut dyn toml_edit::TableLike, settings: &Map<String, Value
                 table
                     .get_mut(key)
                     .and_then(toml_edit::Item::as_table_like_mut)
-                    .ok_or("cannot merge TOML table")?,
+                    .context("cannot merge TOML table")?,
                 values,
             )?;
         } else {
@@ -257,7 +261,9 @@ fn property_text(value: &Value) -> Result<String> {
     match value {
         Value::String(text) => Ok(text.clone()),
         Value::Bool(_) | Value::Number(_) => Ok(value.to_string()),
-        _ => Err("properties settings must be flat strings, booleans or numbers".into()),
+        _ => Err(anyhow!(
+            "properties settings must be flat strings, booleans or numbers"
+        )),
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::{config::OptionValue, pack::temporary_path, Result};
+use anyhow::anyhow;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -15,7 +16,7 @@ pub(crate) fn patch(instance_dir: &Path, options: &BTreeMap<String, OptionValue>
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => {
-            return Err(format!("failed to read {}: {error}", file.display()).into());
+            return Err(anyhow!("failed to read {}: {error}", file.display()));
         }
     };
     let newline = if current.contains("\r\n") {

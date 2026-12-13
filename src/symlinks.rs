@@ -1,4 +1,5 @@
 use crate::{config::Instance, pack::temporary_path, Result};
+use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -28,7 +29,7 @@ pub(crate) fn relative_path(name: &str) -> Result<()> {
         .split('/')
         .any(|part| part.is_empty() || part == "." || part == "..")
     {
-        return Err(format!("invalid link path: {name:?}").into());
+        return Err(anyhow!("invalid link path: {name:?}"));
     }
     Ok(())
 }
@@ -44,7 +45,7 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
     for (name, link) in &instance.symlinks {
         relative_path(name)?;
         if !link.destination().is_absolute() {
-            return Err(format!("link {name}: destination must be absolute").into());
+            return Err(anyhow!("link {name}: destination must be absolute"));
         }
         let path = Path::new(name);
         if protected
@@ -55,7 +56,9 @@ pub(crate) fn validate(instance: &Instance) -> Result<()> {
                 .keys()
                 .any(|other| other != name && overlaps(path, Path::new(other)))
         {
-            return Err(format!("link {name}: overlaps another link or managed file").into());
+            return Err(anyhow!(
+                "link {name}: overlaps another link or managed file"
+            ));
         }
     }
     Ok(())
@@ -78,9 +81,10 @@ fn parents(root: &Path, name: &str, create: bool) -> Result<bool> {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
-                return Err(
-                    format!("{}: link parent is not a real directory", path.display()).into(),
-                )
+                return Err(anyhow!(
+                    "{}: link parent is not a real directory",
+                    path.display()
+                ))
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 if create {
@@ -115,9 +119,9 @@ pub(crate) fn reconcile(
                         fs::remove_file(path)?;
                     }
                     Ok(_) => {
-                        return Err(
-                            "previously managed link was replaced; leaving it untouched".into()
-                        )
+                        return Err(anyhow!(
+                            "previously managed link was replaced; leaving it untouched"
+                        ))
                     }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
@@ -142,7 +146,7 @@ pub(crate) fn reconcile(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("; ").into())
+        Err(anyhow!("{}", failures.join("; ")))
     }
 }
 
@@ -151,7 +155,7 @@ fn install(root: &Path, name: &str, link: &Link, previous: Option<&PathBuf>) -> 
     let file = matches!(link, Link::File(_));
     parents(root, name, true)?;
     if !destination.is_absolute() {
-        return Err("destination must be absolute".into());
+        return Err(anyhow!("destination must be absolute"));
     }
     let path = root.join(name);
     let existing = match fs::symlink_metadata(&path) {
@@ -165,15 +169,17 @@ fn install(root: &Path, name: &str, link: &Link, previous: Option<&PathBuf>) -> 
             let current = fs::read_link(&path)?;
             matching = current == destination;
             if !matching && previous != Some(&current) {
-                return Err("unexpected symlink; leaving it untouched".into());
+                return Err(anyhow!("unexpected symlink; leaving it untouched"));
             }
         } else if previous.is_some() {
-            return Err("previously managed link was replaced; leaving it untouched".into());
+            return Err(anyhow!(
+                "previously managed link was replaced; leaving it untouched"
+            ));
         } else if file || !metadata.is_dir() || fs::read_dir(&path)?.next().is_some() {
-            return Err(format!(
+            return Err(anyhow!(
                 "instance path contains data; move it to {}, then remove the instance path and retry",
                 destination.display()
-            ).into());
+            ));
         }
     }
     // Reject destinations inside the instance (including aliases) to avoid loops
@@ -182,25 +188,27 @@ fn install(root: &Path, name: &str, link: &Link, previous: Option<&PathBuf>) -> 
     let mut ancestor = destination.to_path_buf();
     while !ancestor.exists() {
         if !ancestor.pop() {
-            return Err("destination has no existing ancestor".into());
+            return Err(anyhow!("destination has no existing ancestor"));
         }
     }
     if fs::canonicalize(&ancestor)?.starts_with(&root) {
-        return Err("destination must be outside the instance".into());
+        return Err(anyhow!("destination must be outside the instance"));
     }
     if file {
         match fs::metadata(destination) {
             Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err("destination must be a regular file".into()),
+            Ok(_) => return Err(anyhow!("destination must be a regular file")),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        fs::create_dir_all(destination.parent().ok_or("destination has no parent")?)?;
+        fs::create_dir_all(destination.parent().context("destination has no parent")?)?;
     } else {
         fs::create_dir_all(destination)?;
     }
     if destination.exists() && overlaps(&root, &fs::canonicalize(destination)?) {
-        return Err("destination must not contain or be inside the instance".into());
+        return Err(anyhow!(
+            "destination must not contain or be inside the instance"
+        ));
     }
     if matching {
         return Ok(());

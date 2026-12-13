@@ -2,6 +2,7 @@ use crate::{
     config::{valid_id, Instance},
     Result,
 };
+use anyhow::{anyhow, Context};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -97,11 +98,10 @@ fn api(curl: &str, url: &str, filters: Option<(&str, &str)>) -> Result<Value> {
     }
     let output = command.arg(url).output()?;
     if !output.status.success() {
-        return Err(format!(
+        return Err(anyhow!(
             "Modrinth API request {url} failed: {}",
             String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
+        ));
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
@@ -114,7 +114,7 @@ fn find_version(
     kind: ProjectKind,
 ) -> Result<String> {
     compatible_version(instance, curl, project, requested, kind)?
-        .ok_or_else(|| format!("no compatible version of {project} matching {requested:?}").into())
+        .ok_or_else(|| anyhow!("no compatible version of {project} matching {requested:?}"))
 }
 
 fn compatible_version(
@@ -131,13 +131,13 @@ fn compatible_version(
     )?;
     let id = candidates
         .as_array()
-        .ok_or("invalid Modrinth project versions response")?
+        .context("invalid Modrinth project versions response")?
         .iter()
         .find(|candidate| requested.is_none_or(|version| candidate["version_number"] == version))
         .and_then(|version| version["id"].as_str());
     match id {
         Some(id) if valid_id(id) => Ok(Some(id.into())),
-        Some(_) => Err("invalid Modrinth version ID".into()),
+        Some(_) => Err(anyhow!("invalid Modrinth version ID")),
         None => Ok(None),
     }
 }
@@ -154,7 +154,7 @@ fn dependency_version(instance: &Instance, curl: &str, project: &str) -> Result<
     )?;
     let loaders = metadata["loaders"]
         .as_array()
-        .ok_or("invalid Modrinth project loaders response")?;
+        .context("invalid Modrinth project loaders response")?;
     let loader = if instance.loader == "vanilla" {
         "minecraft"
     } else {
@@ -165,11 +165,10 @@ fn dependency_version(instance: &Instance, curl: &str, project: &str) -> Result<
         return Ok(None);
     }
 
-    Err(format!(
+    Err(anyhow!(
         "no {loader} version of required dependency {project} for Minecraft {}",
         instance.game_version
-    )
-    .into())
+    ))
 }
 
 pub(crate) fn resolve(
@@ -208,15 +207,14 @@ pub(crate) fn resolve(
             None,
         )?)?;
         if !valid_id(&version.project_id) {
-            return Err(format!("invalid project ID from Modrinth for {version_id}").into());
+            return Err(anyhow!("invalid project ID from Modrinth for {version_id}"));
         }
         if let Some(existing) = versions.get(&version.project_id) {
             if existing.kind != kind {
-                return Err(format!(
+                return Err(anyhow!(
                     "project {} is declared in multiple categories",
                     version.project_id
-                )
-                .into());
+                ));
             }
             continue;
         }
@@ -233,12 +231,12 @@ pub(crate) fn resolve(
             }
             if let Some(id) = &dependency.version_id {
                 if !valid_id(id) {
-                    return Err("invalid dependency version ID".into());
+                    return Err(anyhow!("invalid dependency version ID"));
                 }
                 pending.push_back((id.clone(), ProjectKind::Mod));
             } else if let Some(project) = &dependency.project_id {
                 if !valid_id(project) {
-                    return Err("invalid dependency project ID".into());
+                    return Err(anyhow!("invalid dependency project ID"));
                 }
                 if !versions.contains_key(project) {
                     if let Some(id) = dependency_version(instance, curl, project)? {
@@ -310,7 +308,7 @@ mod tests {
             config: BTreeMap::new(),
             symlinks: BTreeMap::new(),
         };
-        let versions = resolve(&instance, curl.to_str().ok_or("non-UTF8 path")?)?;
+        let versions = resolve(&instance, curl.to_str().context("non-UTF8 path")?)?;
         assert_eq!(versions.len(), 4);
         assert!(versions.contains_key("sodium"));
         assert!(versions.contains_key("fabric-api"));
@@ -320,7 +318,7 @@ mod tests {
 
         // A missing Minecraft release is still an error when the dependency supports Fabric.
         fs::write(dir.join("supports-fabric"), "")?;
-        assert!(resolve(&instance, curl.to_str().ok_or("non-UTF8 path")?)
+        assert!(resolve(&instance, curl.to_str().context("non-UTF8 path")?)
             .is_err_and(|error| error.to_string().contains("required dependency 1vrSzlao")));
         fs::remove_dir_all(dir)?;
         Ok(())

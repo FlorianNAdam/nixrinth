@@ -40,10 +40,11 @@
             default = self.packages.${system}.nixrinth;
           };
           devShells.default = pkgs.mkShell {
-            packages = [
-              pkgs.cargo
-              pkgs.rustc
-              pkgs.rustfmt
+            packages = with pkgs; [
+              cargo
+              cargo-edit
+              rustc
+              rustfmt
             ];
           };
         }

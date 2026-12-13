@@ -3,6 +3,7 @@ use crate::{
     modrinth::ResolvedProject,
     Result,
 };
+use anyhow::{anyhow, Context};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -33,7 +34,7 @@ pub(crate) fn generate(
             .iter()
             .find(|file| file.primary)
             .or_else(|| version.files.first())
-            .ok_or("Modrinth version has no file")?;
+            .context("Modrinth version has no file")?;
         let destination = format!("{}/{}", resolved.kind.directory(), file.filename);
         if !file.filename.ends_with(resolved.kind.extension())
             || file.filename.contains('/')
@@ -43,17 +44,19 @@ pub(crate) fn generate(
             || !file.url.starts_with("https://")
             || !names.insert(destination.clone())
         {
-            return Err(format!(
+            return Err(anyhow!(
                 "invalid or duplicate Modrinth content file: {}",
                 file.filename
-            )
-            .into());
+            ));
         }
         let sha512 = file
             .hashes
             .get("sha512")
-            .ok_or("Modrinth file has no sha512")?;
-        let sha1 = file.hashes.get("sha1").ok_or("Modrinth file has no sha1")?;
+            .context("Modrinth file has no sha512")?;
+        let sha1 = file
+            .hashes
+            .get("sha1")
+            .context("Modrinth file has no sha1")?;
         files.push(json!({
             "path": destination,
             "hashes": {"sha512": sha512, "sha1": sha1},
@@ -65,7 +68,7 @@ pub(crate) fn generate(
     for name in instance.files.keys() {
         safe_path(name)?;
         if names.contains(name) {
-            return Err(format!("override conflicts with Modrinth mod: {name}").into());
+            return Err(anyhow!("override conflicts with Modrinth mod: {name}"));
         }
     }
     let mut dependencies = serde_json::Map::new();
