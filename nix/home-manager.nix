@@ -6,6 +6,14 @@
 }:
 let
   cfg = config.programs.nixrinth;
+  entryAfter =
+    if lib ? hm && lib.hm ? dag then
+      lib.hm.dag.entryAfter
+    else
+      after: data: {
+        _type = "dagEntry";
+        inherit after data;
+      };
   minecraft = import ./minecraft-options.nix { inherit lib; };
   integrationLib = import ./integrations/lib.nix { inherit lib; };
   resolvedConfig =
@@ -467,6 +475,16 @@ in
       cfg.cliPackage
       cfg.appPackage
     ];
+
+    home.activation.nixrinth =
+      entryAfter
+        [
+          "writeBoundary"
+          "reloadSystemd"
+        ]
+        ''
+          ${pkgs.systemd}/bin/systemctl --user start --no-block nixrinth.service
+        '';
 
     systemd.user.services.nixrinth = {
       Unit.Description = "Reconcile Modrinth instances and settings";

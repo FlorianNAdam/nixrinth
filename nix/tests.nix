@@ -335,6 +335,9 @@ let
           ".nixrinth.json/nested"
         ];
     manifest = builtins.deepSeq valid.systemd true;
+    activationStartsService =
+      lib.hasInfix "systemctl --user start --no-block nixrinth.service" valid.home.activation.nixrinth.data
+      && builtins.elem "reloadSystemd" valid.home.activation.nixrinth.after;
     validPaths = lib.all (item: item.assertion) valid.assertions;
     invalidPaths =
       lib.all
