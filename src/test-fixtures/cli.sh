@@ -2,6 +2,15 @@
 dir=${0%/*}
 printf '%s\n' "$*" >> "$dir/calls"
 if [ -f "$dir/launcher-running" ]; then
+  attempts=0
+  if [ -f "$dir/lock-attempts" ]; then
+    attempts=$(cat "$dir/lock-attempts")
+  fi
+  attempts=$((attempts + 1))
+  printf '%s' "$attempts" > "$dir/lock-attempts"
+  if [ "$attempts" -ge 2 ]; then
+    rm "$dir/launcher-running"
+  fi
   printf '%s\n' '{"schemaVersion":1,"error":{"code":"launcher_running","message":"Modrinth App is using this application directory; close the launcher and try again"}}' >&2
   exit 1
 fi

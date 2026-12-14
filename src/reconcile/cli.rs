@@ -2,7 +2,12 @@ use crate::Result;
 use anyhow::anyhow;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{fmt, path::PathBuf, process::Command};
+use std::{fmt, path::PathBuf, process::Command, thread, time::Duration};
+
+#[cfg(not(test))]
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Listing {
@@ -32,14 +37,6 @@ fn launcher_running(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.code.as_deref() == Some("launcher_running"))
 }
 
-pub(super) fn skip_if_launcher_running(error: &anyhow::Error) -> bool {
-    if launcher_running(error) {
-        println!("Modrinth App is running; skipping reconcile");
-        return true;
-    }
-    false
-}
-
 pub(super) fn read_listing(cli: &str) -> Result<Vec<Listing>> {
     let listing = cli_call(cli, &["instances", "list"])?;
     serde_json::from_value(listing)
@@ -47,6 +44,22 @@ pub(super) fn read_listing(cli: &str) -> Result<Vec<Listing>> {
 }
 
 pub(crate) fn cli_call(cli: &str, args: &[&str]) -> Result<Value> {
+    let mut waiting = false;
+    loop {
+        match cli_call_once(cli, args) {
+            Err(error) if launcher_running(&error) => {
+                if !waiting {
+                    eprintln!("Modrinth App is running; waiting for it to close");
+                    waiting = true;
+                }
+                thread::sleep(LOCK_RETRY_INTERVAL);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn cli_call_once(cli: &str, args: &[&str]) -> Result<Value> {
     let command = std::iter::once(cli)
         .chain(args.iter().copied())
         .collect::<Vec<_>>()

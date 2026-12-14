@@ -472,6 +472,7 @@ in
       Unit.Description = "Reconcile Modrinth instances and settings";
       Service = {
         Type = "oneshot";
+        TimeoutStartSec = "infinity";
         ExecStart = lib.escapeShellArgs [
           (lib.getExe' cfg.package "nixrinth")
           "--config"

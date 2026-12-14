@@ -77,7 +77,7 @@ fn uses_declared_path_without_a_runtime_registry_and_rejects_path_changes() -> R
     fs::create_dir(&wrong_path)?;
     config.instances.get_mut("fabric").unwrap().path = Some(wrong_path);
     config.instances.get_mut("fabric").unwrap().name = "Changed".into();
-    run(&config, &dir, cli, curl)?;
+    assert!(run(&config, &dir, cli, curl).is_err());
     assert_eq!(marker(&dir)?.digest, digest);
     assert!(!fs::read_to_string(dir.join("calls"))?.contains("instances update"));
     fs::remove_dir_all(dir)?;
@@ -264,7 +264,7 @@ fn creates_once_and_keeps_old_marker_after_failed_update() -> Result<()> {
     assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 3);
     config.instances.get_mut("fabric").unwrap().name = "Renamed".into();
     fs::write(dir.join("fail"), "update")?;
-    run(&config, &dir, cli, curl)?;
+    assert!(run(&config, &dir, cli, curl).is_err());
     assert_eq!(marker(&dir)?.digest, initial.digest);
     assert!(!dir.join("state.json").exists());
     fs::remove_file(dir.join("fail"))?;
@@ -290,7 +290,7 @@ fn applies_other_instances_after_one_fails() -> Result<()> {
         ]),
     };
     fs::write(dir.join("fail"), "First")?;
-    run(&config, &dir, cli, curl)?;
+    assert!(run(&config, &dir, cli, curl).is_err());
     assert_eq!(marker(&dir)?.key, "second");
     fs::remove_dir_all(dir)?;
     Ok(())
@@ -380,14 +380,14 @@ fn reconciles_config_without_pack_updates_and_keeps_removed_settings() -> Result
 }
 
 #[test]
-fn skips_when_listing_fails() -> Result<()> {
+fn reports_when_listing_fails() -> Result<()> {
     let dir = setup()?;
     let cli = dir.join("cli");
     let curl = dir.join("curl");
     let cli = cli.to_str().context("non-UTF8 test path")?;
     let curl = curl.to_str().context("non-UTF8 test path")?;
     fs::write(dir.join("fail"), "list")?;
-    run(&config("Fabric Nix", true), &dir, cli, curl)?;
+    assert!(run(&config("Fabric Nix", true), &dir, cli, curl).is_err());
     assert!(!dir.join("instances/id-1").exists());
     assert_eq!(fs::read_to_string(dir.join("calls"))?, "instances list\n");
     fs::remove_dir_all(dir)?;
@@ -395,7 +395,7 @@ fn skips_when_listing_fails() -> Result<()> {
 }
 
 #[test]
-fn skips_when_launcher_is_running() -> Result<()> {
+fn waits_for_launcher_to_release_its_lock() -> Result<()> {
     let dir = setup()?;
     let cli = dir.join("cli");
     let curl = dir.join("curl");
@@ -403,8 +403,8 @@ fn skips_when_launcher_is_running() -> Result<()> {
     let curl = curl.to_str().context("non-UTF8 test path")?;
     fs::write(dir.join("launcher-running"), "")?;
     run(&config("Fabric Nix", false), &dir, cli, curl)?;
-    assert!(!dir.join("instances/id-1").exists());
-    assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 1);
+    assert!(dir.join("instances/id-1").exists());
+    assert_eq!(fs::read_to_string(dir.join("calls"))?.lines().count(), 4);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

@@ -20,13 +20,8 @@ mod tests;
 
 pub(crate) use cli::cli_call;
 
-use cli::{read_listing, skip_if_launcher_running, Listing};
+use cli::{read_listing, Listing};
 use marker::{read_markers, save_marker, Marker, MARKER, MARKER_SCHEMA};
-
-enum Flow {
-    Continue,
-    LauncherRunning,
-}
 
 struct DeclaredContext<'a> {
     listing: &'a [Listing],
@@ -40,52 +35,31 @@ struct DeclaredContext<'a> {
 
 pub(crate) fn run(config: &Config, state_dir: &Path, cli: &str, curl: &str) -> Result<()> {
     validate_declarations(config)?;
-    let listing = match read_listing(cli) {
-        Ok(listing) => listing,
-        Err(error) if skip_if_launcher_running(&error) => return Ok(()),
-        Err(error) => {
-            eprintln!("nixrinth: failed to list instances; skipping reconcile: {error}");
-            return Ok(());
-        }
-    };
+    let listing = read_listing(cli).context("failed to list instances")?;
     let markers = read_markers(&listing);
     let marked = group_markers(&markers)?;
     let mut failures = Vec::new();
     let mut deleted = HashSet::new();
-    if matches!(
-        remove_stale(config, cli, &markers, &mut deleted, &mut failures),
-        Flow::LauncherRunning
-    ) {
-        return Ok(());
-    }
+    remove_stale(config, cli, &markers, &mut deleted, &mut failures);
     let cache = state_dir.join("packs");
-    if matches!(
-        reconcile_declared(
-            config,
-            DeclaredContext {
-                listing: &listing,
-                markers: &markers,
-                marked: &marked,
-                deleted: &deleted,
-                cache: &cache,
-                cli,
-                curl,
-            },
-            &mut failures
-        ),
-        Flow::LauncherRunning
-    ) {
-        return Ok(());
-    }
+    reconcile_declared(
+        config,
+        DeclaredContext {
+            listing: &listing,
+            markers: &markers,
+            marked: &marked,
+            deleted: &deleted,
+            cache: &cache,
+            cli,
+            curl,
+        },
+        &mut failures,
+    );
     if let Err(error) = settings::reconcile(&config.settings, cli) {
-        if skip_if_launcher_running(&error) {
-            return Ok(());
-        }
         eprintln!("nixrinth: settings: {error}");
         failures.push(format!("settings: {error}"));
     }
-    report_failures(&failures);
-    Ok(())
+    report_failures(&failures)
 }
 
 fn validate_declarations(config: &Config) -> Result<()> {
@@ -112,13 +86,9 @@ fn group_markers(markers: &[(Listing, Marker)]) -> Result<BTreeMap<String, (&Lis
     Ok(marked)
 }
 
-fn record_failure(error: anyhow::Error, label: &str, failures: &mut Vec<String>) -> Flow {
-    if skip_if_launcher_running(&error) {
-        return Flow::LauncherRunning;
-    }
+fn record_failure(error: anyhow::Error, label: &str, failures: &mut Vec<String>) {
     eprintln!("nixrinth: {label}: {error}");
     failures.push(format!("{label}: {error}"));
-    Flow::Continue
 }
 
 fn remove_stale(
@@ -127,7 +97,7 @@ fn remove_stale(
     markers: &[(Listing, Marker)],
     deleted: &mut HashSet<String>,
     failures: &mut Vec<String>,
-) -> Flow {
+) {
     for (entry, marker) in markers {
         if config.instances.contains_key(&marker.key) {
             continue;
@@ -157,12 +127,7 @@ fn remove_stale(
                     deleted.insert(entry.id.clone());
                 }
                 Err(error) => {
-                    if matches!(
-                        record_failure(error, &marker.key, failures),
-                        Flow::LauncherRunning
-                    ) {
-                        return Flow::LauncherRunning;
-                    }
+                    record_failure(error, &marker.key, failures);
                 }
             }
         } else {
@@ -172,14 +137,9 @@ fn remove_stale(
             );
         }
     }
-    Flow::Continue
 }
 
-fn reconcile_declared(
-    config: &Config,
-    context: DeclaredContext<'_>,
-    failures: &mut Vec<String>,
-) -> Flow {
+fn reconcile_declared(config: &Config, context: DeclaredContext<'_>, failures: &mut Vec<String>) {
     for (key, instance) in &config.instances {
         let existing = context.marked.get(key).copied();
         let collision = if existing.is_none() {
@@ -212,22 +172,20 @@ fn reconcile_declared(
             )
         };
         if let Err(error) = result {
-            if matches!(record_failure(error, key, failures), Flow::LauncherRunning) {
-                return Flow::LauncherRunning;
-            }
+            record_failure(error, key, failures);
         }
     }
-    Flow::Continue
 }
 
-fn report_failures(failures: &[String]) {
-    if !failures.is_empty() {
-        eprintln!(
-            "nixrinth: {} operation(s) failed: {}",
-            failures.len(),
-            failures.join("; ")
-        );
+fn report_failures(failures: &[String]) -> Result<()> {
+    if failures.is_empty() {
+        return Ok(());
     }
+    Err(anyhow!(
+        "{} operation(s) failed: {}",
+        failures.len(),
+        failures.join("; ")
+    ))
 }
 
 fn set_instance_name(cli: &str, id: &str, name: &str) -> Result<()> {
