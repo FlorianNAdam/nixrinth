@@ -1,4 +1,10 @@
-{ lib, rustPlatform }:
+{
+  lib,
+  makeWrapper,
+  rustPlatform,
+  modrinth-cli,
+  curl,
+}:
 rustPlatform.buildRustPackage {
   pname = "nixrinth";
   version = "0.1.0";
@@ -17,4 +23,14 @@ rustPlatform.buildRustPackage {
       );
   };
   cargoLock.lockFile = ../Cargo.lock;
+  nativeBuildInputs = [ makeWrapper ];
+  postInstall = ''
+    wrapProgram $out/bin/nixrinth \
+      --prefix PATH : ${
+        lib.makeBinPath [
+          modrinth-cli
+          curl
+        ]
+      }
+  '';
 }

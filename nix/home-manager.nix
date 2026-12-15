@@ -472,7 +472,6 @@ in
 
     home.packages = [
       cfg.package
-      cfg.cliPackage
       cfg.appPackage
     ];
 
@@ -495,10 +494,6 @@ in
           (lib.getExe' cfg.package "nixrinth")
           "--config"
           (toString manifest)
-          "--cli"
-          (lib.getExe' cfg.cliPackage "modrinth-cli")
-          "--curl"
-          (lib.getExe' pkgs.curl "curl")
         ];
       };
     };

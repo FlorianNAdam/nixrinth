@@ -36,7 +36,9 @@
           packages = {
             modrinth-cli = modrinth-cli.packages.${system}.default;
             xaero-sync = xaero-sync.packages.${system}.default;
-            nixrinth = pkgs.callPackage ./nix/package.nix { };
+            nixrinth = pkgs.callPackage ./nix/package.nix {
+              modrinth-cli = self.packages.${system}.modrinth-cli;
+            };
             default = self.packages.${system}.nixrinth;
           };
           devShells.default = pkgs.mkShell {

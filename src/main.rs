@@ -30,12 +30,6 @@ struct Args {
     /// Path to the generated JSON instance manifest.
     #[arg(long)]
     config: PathBuf,
-    /// Path to the modrinth-cli executable.
-    #[arg(long)]
-    cli: String,
-    /// Path to the curl executable.
-    #[arg(long)]
-    curl: String,
 }
 
 fn main() {
@@ -58,5 +52,5 @@ fn run() -> Result<()> {
         .unwrap_or_else(|| home.join(".local/state"))
         .join("nixrinth");
     fs::create_dir_all(&state_dir)?;
-    reconcile::run(&config, &state_dir, &args.cli, &args.curl)
+    reconcile::run(&config, &state_dir, "modrinth-cli", "curl")
 }
