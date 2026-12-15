@@ -205,21 +205,33 @@ fn reconcile_instance(
     let digest = instance_digest(instance)?;
     let path = if existing.is_some_and(|(_, marker)| marker.digest == digest) {
         reapply_name(instance, existing, cli)?;
-        existing.and_then(|(entry, _)| entry.path.clone())
+        existing
+            .and_then(|(entry, _)| entry.path.clone())
+            .context("CLI did not return an instance path")?
     } else {
-        Some(install_or_update(
-            key, instance, existing, &digest, cache, cli, curl,
-        )?)
+        let path = install_or_update(key, instance, existing, &digest, cache, cli, curl)?;
+        save_marker(
+            &path,
+            &Marker {
+                schema_version: MARKER_SCHEMA,
+                key: key.into(),
+                digest: digest.clone(),
+                symlinks: existing
+                    .map(|(_, marker)| marker.symlinks.clone())
+                    .unwrap_or_default(),
+            },
+        )?;
+        path
     };
-    let needs_patch = !instance.options.is_empty()
-        || !instance.config.is_empty()
-        || !instance.symlinks.is_empty()
-        || existing.is_some_and(|(_, marker)| !marker.symlinks.is_empty());
-    if !needs_patch {
-        return Ok(());
-    }
-    let path = path.context("CLI did not return an instance path")?;
-    patch_instance(instance, &path)
+    patch_instance(
+        instance,
+        &path,
+        key,
+        &digest,
+        existing
+            .map(|(_, marker)| marker.symlinks.clone())
+            .unwrap_or_default(),
+    )
 }
 
 fn ensure_path(
@@ -319,17 +331,6 @@ fn install_or_update(
     if existing.is_some() {
         set_instance_name(cli, id, &instance.name)?;
     }
-    save_marker(
-        &path,
-        &Marker {
-            schema_version: MARKER_SCHEMA,
-            key: key.into(),
-            digest: digest.into(),
-            symlinks: existing
-                .map(|(_, marker)| marker.symlinks.clone())
-                .unwrap_or_default(),
-        },
-    )?;
     Ok(path)
 }
 
@@ -350,11 +351,39 @@ fn ensure_pack(
     Ok(file)
 }
 
-fn patch_instance(instance: &Instance, path: &Path) -> Result<()> {
+fn patch_instance(
+    instance: &Instance,
+    path: &Path,
+    key: &str,
+    digest: &str,
+    owned_symlinks: BTreeMap<String, PathBuf>,
+) -> Result<()> {
     let mut failures = Vec::new();
-    let mut marker: Marker = serde_json::from_slice(&fs::read(path.join(MARKER))?)?;
-    if let Err(error) = crate::symlinks::reconcile(path, &instance.symlinks, &mut marker.symlinks) {
-        failures.push(error.to_string());
+    let mut marker: Marker = match fs::read(path.join(MARKER)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Marker {
+            schema_version: MARKER_SCHEMA,
+            key: key.into(),
+            digest: digest.into(),
+            symlinks: owned_symlinks.clone(),
+        },
+        Err(error) => return Err(error.into()),
+    };
+    if marker.schema_version != MARKER_SCHEMA || marker.key.is_empty() || marker.digest.is_empty() {
+        marker.schema_version = MARKER_SCHEMA;
+        marker.key = key.into();
+        marker.digest = digest.into();
+        if marker.symlinks.is_empty() {
+            marker.symlinks = owned_symlinks;
+        }
+    }
+    let links_managed = !instance.symlinks.is_empty() || !marker.symlinks.is_empty();
+    if links_managed {
+        if let Err(error) =
+            crate::symlinks::reconcile(path, &instance.symlinks, &mut marker.symlinks)
+        {
+            failures.push(error.to_string());
+        }
     }
     save_marker(path, &marker)?;
     if let Err(error) = crate::options::patch(path, &instance.options) {
