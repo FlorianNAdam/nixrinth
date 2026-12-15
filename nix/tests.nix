@@ -336,7 +336,8 @@ let
         ];
     manifest = builtins.deepSeq valid.systemd true;
     activationStartsService =
-      lib.hasInfix "systemctl --user start --no-block nixrinth.service" valid.home.activation.nixrinth.data
+      lib.hasInfix "systemctl --user show-environment >/dev/null 2>&1; then" valid.home.activation.nixrinth.data
+      && lib.hasInfix "systemctl --user start --no-block nixrinth.service" valid.home.activation.nixrinth.data
       && builtins.elem "reloadSystemd" valid.home.activation.nixrinth.after;
     validPaths = lib.all (item: item.assertion) valid.assertions;
     invalidPaths =

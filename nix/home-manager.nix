@@ -482,7 +482,9 @@ in
           "reloadSystemd"
         ]
         ''
-          ${pkgs.systemd}/bin/systemctl --user start --no-block nixrinth.service
+          if ${pkgs.systemd}/bin/systemctl --user show-environment >/dev/null 2>&1; then
+            ${pkgs.systemd}/bin/systemctl --user start --no-block nixrinth.service
+          fi
         '';
 
     systemd.user.services.nixrinth = {
